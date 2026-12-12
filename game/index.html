@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>LABYRINTH // Neon Depths — a maze game</title>
+<style>
+  :root { color-scheme: dark; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #05060f; color: #d7e6ff; font-family: "Segoe UI", system-ui, sans-serif;
+    min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+    overflow-x: hidden; user-select: none; -webkit-user-select: none;
+  }
+  header { text-align: center; padding: 12px 10px 4px; }
+  h1 {
+    font-size: clamp(22px, 4.5vw, 38px); letter-spacing: .35em; font-weight: 800;
+    background: linear-gradient(90deg, #37f5ff, #7a5cff, #ff3ec8);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .sub { font-size: 12px; letter-spacing: .3em; color: #7f93c4; margin-top: 2px; }
+  #hud {
+    display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; align-items: center;
+    font-size: 14px; padding: 8px 10px 4px; font-variant-numeric: tabular-nums;
+  }
+  #hud b { color: #37f5ff; }
+  #hud .gold { color: #ffd94d; }
+  #staminaWrap { width: 130px; height: 8px; background: #131a33; border-radius: 4px; overflow: hidden; }
+  #stamina { height: 100%; width: 100%; background: linear-gradient(90deg,#37f5ff,#7a5cff); }
+  #toolbar { display: flex; gap: 8px; padding: 4px 10px 2px; flex-wrap: wrap; justify-content: center; }
+  #toolbar button { padding: 5px 12px; font-size: 12.5px; }
+  #stage { position: relative; margin-top: 6px; }
+  canvas { display: block; border-radius: 10px; box-shadow: 0 0 0 1px #1d2a52, 0 0 42px rgba(55,245,255,.12); background:#070a1c; cursor: pointer; }
+  #overlay {
+    position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: rgba(4,6,18,.8); border-radius: 10px; text-align: center; padding: 18px;
+  }
+  #overlay.hidden { display: none; }
+  #overlay h2 { font-size: clamp(20px,4vw,30px); letter-spacing: .2em; margin-bottom: 8px; color:#eaf4ff; }
+  #overlay p { max-width: 540px; line-height: 1.55; color: #a9bde8; font-size: 14px; }
+  #overlay .grade { font-size: 64px; font-weight: 900; color: #ffd94d; text-shadow: 0 0 30px rgba(255,217,77,.5); line-height: 1.1; }
+  .depths { display: flex; gap: 6px; margin: 10px 0 2px; }
+  .depths span { width: 26px; height: 26px; border-radius: 50%; border: 1px solid #2b3d7d; display: flex; align-items: center; justify-content: center; font-size: 11px; color: #7f93c4; }
+  .depths span.done { background: #0e5f6e; color: #eaf6ff; border-color: #37f5ff; }
+  .depths span.now { border-color: #ffd94d; color: #ffd94d; }
+  .btns { margin-top: 14px; display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  button {
+    background: #101736; color: #d7e6ff; border: 1px solid #2b3d7d; border-radius: 8px;
+    padding: 9px 18px; font-size: 14px; cursor: pointer; letter-spacing: .08em;
+  }
+  button:hover { background: #1a2450; border-color: #37f5ff; }
+  button.primary { background: linear-gradient(90deg,#0e5f6e,#3a2a8f); border-color: #37f5ff; }
+  #controls { font-size: 12.5px; color: #7f93c4; padding: 10px; text-align: center; line-height: 1.7; max-width: 680px; }
+  #controls b { color: #c9d9ff; }
+  #dpad { display: none; grid-template-columns: repeat(3, 54px); grid-template-rows: repeat(3, 54px); gap: 6px; margin: 8px 0 18px; }
+  #dpad button { font-size: 20px; padding: 0; }
+  @media (pointer: coarse) { #dpad { display: grid; } }
+  .empty { visibility: hidden; }
+  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>LABYRINTH</h1>
+  <div class="sub">// NEON DEPTHS //</div>
+</header>
+<div id="hud">
+  <span>LEVEL <b id="hLevel">1</b>/10</span>
+  <span>TIME <b id="hTime">0.0</b>s</span>
+  <span>SHARDS <b class="gold" id="hShards">0/0</b></span>
+  <span>MOVES <b id="hMoves">0</b></span>
+  <span>SCORE <b id="hScore">0</b></span>
+  <span>HINTS <b id="hHints">3</b></span>
+  <span id="staminaWrap"><div id="stamina"></div></span>
+</div>
+<div id="toolbar">
+  <button id="hintBtn" title="Reveal the shortest route (H)">🧭 Hint</button>
+  <button id="pauseBtn" title="Pause (P)">⏸ Pause</button>
+  <button id="restartBtn" title="Restart level (R)">↻ Restart</button>
+  <button id="muteBtn" title="Mute (M)">🔊 Sound</button>
+  <button id="fullBtn" title="Fullscreen">⛶ Fullscreen</button>
+</div>
+<div id="stage">
+  <canvas id="game" width="780" height="600" aria-label="Labyrinth Neon Depths: move with WASD or arrows, or click a cell to walk there. Collect every shard to open the portal."></canvas>
+  <div id="overlay"></div>
+</div>
+<p id="status" role="status" aria-live="polite"></p>
+<div id="controls">
+  <b>WASD / Arrows</b> move · <b>Click a cell</b> to walk there · <b>Shift</b> dash · <b>H</b> hint · <b>B</b> breadcrumbs · <b>P</b> pause · <b>R</b> restart · <b>M</b> mute<br>
+  Collect every shard to open the portal. Chasers hunt by shortest path; patrollers loop fixed routes — time them. Boost pads refill your dash. A wrong turn costs time, moves and score.
+</div>
+<div id="dpad">
+  <span class="empty"></span><button data-dir="0,-1">▲</button><span class="empty"></span>
+  <button data-dir="-1,0">◀</button><button id="dashBtn">⚡</button><button data-dir="1,0">▶</button>
+  <span class="empty"></span><button data-dir="0,1">▼</button><span class="empty"></span>
+</div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
