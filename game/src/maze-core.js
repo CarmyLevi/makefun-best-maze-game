@@ -252,6 +252,16 @@ export function placeEntities(maze, rng, counts) {
     patrollers.push({ spawn, waypoints });
   }
 
+  // Wraiths spawn in the far band like chasers, but they do not path the
+  // corridors: they drift straight through walls toward the player, slowly.
+  // A wall stops a chaser; nothing stops a wraith except distance and time,
+  // so camping a dead end stops being safe once one is loose.
+  const wraiths = [];
+  for (let i = 0; i < (counts.wraiths || 0); i++) {
+    const spot = pickFromBand(Math.floor(byDistance.length * 0.6), byDistance.length);
+    if (spot) wraiths.push(spot);
+  }
+
   const boosts = [];
   const shuffledDeadEnds = [...deadEnds];
   for (let i = shuffledDeadEnds.length - 1; i > 0; i--) {
@@ -305,7 +315,7 @@ export function placeEntities(maze, rng, counts) {
     }
   }
 
-  return { start: [0, 0], exit, shards, chasers, patrollers, boosts, vaults, key, traps, solutionLength: farthest };
+  return { start: [0, 0], exit, shards, chasers, patrollers, wraiths, boosts, vaults, key, traps, solutionLength: farthest };
 }
 
 // The shortest possible winning route length: start -> every shard (nearest
@@ -346,11 +356,15 @@ export const THEMES = [
 ];
 
 export function themeForLevel(level) {
-  const L = Math.max(1, Math.min(10, level));
+  const L = Math.max(1, level);
   if (L <= 3) return THEMES[0];
   if (L <= 6) return THEMES[1];
   if (L <= 8) return THEMES[2];
-  return THEMES[3];
+  if (L <= 10) return THEMES[3];
+  // Endless depths cycle the four neons again, marked with an infinity sign:
+  // the descent never repeats a maze, but its colours come back around.
+  const theme = THEMES[(L - 11) % THEMES.length];
+  return { ...theme, name: `${theme.name} ∞` };
 }
 
 // --- traps ---------------------------------------------------------------------
@@ -376,29 +390,40 @@ export function trapRule(kind) {
 // and traps join the maze: risk the player chooses, priced in the ledger.
 
 export function levelConfig(level) {
-  const L = Math.max(1, Math.min(10, level));
-  const chaserStepMs = Math.max(170, 330 - L * 17);
+  const L = Math.max(1, level);
+  const endless = L > 10;
+  // Difficulty tier: the campaign's own depth up to 10, then a slow endless
+  // climb that caps, so depth 40 is hard but never absurd.
+  const tier = endless ? 10 + Math.min(6, L - 10) : L;
+  const chaserStepMs = Math.max(170, 330 - tier * 17);
   return {
     level: L,
-    cols: 9 + L * 2,
-    rows: 7 + L * 2,
-    braid: Math.min(0.35, 0.08 + L * 0.03),
-    shards: 2 + Math.floor(L / 2),
-    chasers: L < 2 ? 0 : Math.min(3, 1 + Math.floor((L - 2) / 3)),
-    patrollers: L < 4 ? 0 : L < 8 ? 1 : 2,
-    boosts: 1 + Math.floor(L / 3),
+    endless,
+    depthLabel: endless ? `DEPTH ${L} ∞` : `DEPTH ${L}`,
+    cols: endless ? Math.min(41, 29 + (L - 10) * 2) : 9 + L * 2,
+    rows: endless ? Math.min(37, 27 + (L - 10) * 2) : 7 + L * 2,
+    braid: Math.min(0.35, 0.08 + tier * 0.03),
+    shards: endless ? Math.min(9, 7 + Math.floor((L - 10) / 2)) : 2 + Math.floor(L / 2),
+    chasers: L < 2 ? 0 : endless ? Math.min(5, 3 + Math.floor((L - 10) / 2)) : Math.min(3, 1 + Math.floor((L - 2) / 3)),
+    patrollers: L < 4 ? 0 : L < 8 ? 1 : endless ? Math.min(3, 2 + Math.floor((L - 9) / 3)) : 2,
+    // Wraiths join at depth 5: one slow wall-phasing hunter, then two, and
+    // up to three in the endless depths. Their step is slow on purpose —
+    // the threat is that no wall ever stops them.
+    wraiths: L < 5 ? 0 : L < 8 ? 1 : endless ? Math.min(3, 2 + Math.floor((L - 10) / 3)) : 2,
+    wraithStepMs: Math.max(620, 980 - tier * 30),
+    boosts: 1 + Math.floor(tier / 3),
     vaults: L < 2 ? 0 : L < 6 ? 2 : 3,
     traps: {
-      spike: L < 2 ? 0 : 2 + Math.floor(L / 3),
-      mire: L < 3 ? 0 : 2 + Math.floor(L / 4),
-      alarm: L < 4 ? 0 : 1 + Math.floor(L / 4),
+      spike: L < 2 ? 0 : 2 + Math.floor(tier / 3),
+      mire: L < 3 ? 0 : 2 + Math.floor(tier / 4),
+      alarm: L < 4 ? 0 : 1 + Math.floor(tier / 4),
     },
     vaultBonus: 400,
     theme: themeForLevel(L),
     chaserStepMs,
     patrollerStepMs: Math.round(chaserStepMs * 0.82),
-    fogRadius: L < 3 ? 0 : Math.max(3.4, 6.8 - L * 0.34),
-    parSeconds: 18 + L * 10,
+    fogRadius: L < 3 ? 0 : endless ? Math.max(3.0, 3.4 - (L - 10) * 0.05) : Math.max(3.4, 6.8 - L * 0.34),
+    parSeconds: endless ? 118 + (L - 10) * 14 : 18 + L * 10,
     hintCharges: 3,
     hintCost: 75,
   };
@@ -512,4 +537,95 @@ export function ledgerState(cfg, run) {
     projectedMoves,
     projectedSeconds: Math.round(projectedSeconds * 10) / 10,
   };
+}
+
+// --- the par ghost ---------------------------------------------------------------
+// The optimal route made visible: a translucent runner walks the greedy
+// optimal route (nearest shard first, then the exit) at exactly par pace.
+// Beat it to the portal and the run was faster than par; fall behind it and
+// the ledger's projected grade stops being abstract — the ghost is right
+// there, ahead of you. The route is the same measure optimalRouteLength
+// prices, returned as cells so the ghost can walk it.
+
+export function optimalRoutePath(maze, entities) {
+  const path = [];
+  let [x, y] = entities.start;
+  const remaining = entities.shards.map(([sx, sy]) => [sx, sy]);
+  while (remaining.length > 0) {
+    const dist = bfsDistances(maze, x, y);
+    let bestIndex = 0;
+    let bestDist = Infinity;
+    remaining.forEach(([sx, sy], i) => {
+      const d = dist[sy * maze.cols + sx];
+      if (d >= 0 && d < bestDist) {
+        bestDist = d;
+        bestIndex = i;
+      }
+    });
+    const [sx, sy] = remaining.splice(bestIndex, 1)[0];
+    const leg = bfsPath(maze, x, y, sx, sy) || [];
+    for (const cell of leg) path.push(cell);
+    [x, y] = [sx, sy];
+  }
+  const toExit = bfsPath(maze, x, y, entities.exit[0], entities.exit[1]) || [];
+  for (const cell of toExit) path.push(cell);
+  return path;
+}
+
+// Where the par ghost stands at a moment in the run: it covers the whole
+// optimal route in exactly parSeconds, so its index is the run's clock made
+// into a position. `done` means the ghost has already finished.
+export function ghostCellAt(path, elapsedMs, parSeconds) {
+  if (!path || path.length === 0) return null;
+  const fraction = Math.min(1, Math.max(0, elapsedMs / (parSeconds * 1000)));
+  const index = Math.min(path.length - 1, Math.floor(fraction * path.length));
+  return { cell: path[index], index, fraction, done: fraction >= 1 };
+}
+
+// --- wraiths ---------------------------------------------------------------------
+// A wraith drifts one cell per step straight toward the player, through
+// walls: the neighbour (in bounds) with the smallest Manhattan distance to
+// the player, ties broken toward the axis with more ground to cover, then
+// in fixed N,E,S,W order so the drift is deterministic and learnable.
+
+export function wraithNextCell(maze, wx, wy, px, py) {
+  if (wx === px && wy === py) return [wx, wy];
+  let best = null;
+  let bestScore = Infinity;
+  for (const d of DIRECTIONS) {
+    const nx = wx + d.dx;
+    const ny = wy + d.dy;
+    if (nx < 0 || ny < 0 || nx >= maze.cols || ny >= maze.rows) continue;
+    const manhattan = Math.abs(px - nx) + Math.abs(py - ny);
+    // Prefer closing the longer axis first: a small deterministic bias.
+    const axisBias = (d.dx !== 0 && Math.abs(px - wx) >= Math.abs(py - wy)) || (d.dy !== 0 && Math.abs(py - wy) > Math.abs(px - wx)) ? -0.5 : 0;
+    const score = manhattan + axisBias;
+    if (score < bestScore) {
+      bestScore = score;
+      best = [nx, ny];
+    }
+  }
+  return best || [wx, wy];
+}
+
+// --- exploration and medals --------------------------------------------------------
+// The map fills as you walk; exploredPercent is that fill as a number the
+// HUD, the objectives panel and the EXPLORER medal all read.
+
+export function exploredPercent(maze, visitedCount) {
+  return Math.round((100 * visitedCount) / (maze.cols * maze.rows));
+}
+
+// Six medals price the ways a run can be good beyond its raw score: clean,
+// greedy, fast, ghost-beating, thorough, and stylish. Each is earned or
+// not, from the same run facts the score reads — no hidden state.
+export function runMedals(cfg, run) {
+  return [
+    { id: 'clean', label: 'CLEAN RUN', earned: run.hits === 0 && (run.trapHits || 0) === 0 },
+    { id: 'vault', label: 'VAULT RAIDER', earned: (run.vaultsTotal || 0) > 0 && run.vaultsOpened === run.vaultsTotal },
+    { id: 'speed', label: 'SPEEDSTER', earned: run.seconds <= cfg.parSeconds },
+    { id: 'ghost', label: 'GHOST BEATER', earned: !!run.ghostBeaten },
+    { id: 'explorer', label: 'EXPLORER', earned: (run.exploredPercent || 0) >= 85 },
+    { id: 'combo', label: 'COMBO MASTER', earned: (run.comboBonus || 0) >= 300 },
+  ];
 }

@@ -34,6 +34,9 @@ export function createInput(canvas, callbacks, cellFromPoint) {
     }
     if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') dashHeld = true;
     if (event.code === 'KeyH') callbacks.onHint();
+    if (event.code === 'KeyT') callbacks.onToggleCoach();
+    if (event.code === 'KeyV') callbacks.onToggleContrast();
+    if (event.code === 'KeyN') callbacks.onToggleMotion();
     if (event.code === 'KeyB') callbacks.onToggleBreadcrumbs();
     if (event.code === 'KeyM') callbacks.onToggleMute();
     if (event.code === 'KeyP' || event.code === 'Escape') callbacks.onTogglePause();
@@ -72,11 +75,24 @@ export function createInput(canvas, callbacks, cellFromPoint) {
     touchStart = null;
   }, { passive: true });
 
+  // The dpad repeats while held, so touch play chains steps like a held
+  // key instead of demanding a tap per cell.
   document.querySelectorAll('#dpad button[data-dir]').forEach((button) => {
-    button.addEventListener('click', () => {
-      const [dx, dy] = button.dataset.dir.split(',').map(Number);
+    const [dx, dy] = button.dataset.dir.split(',').map(Number);
+    let repeatTimer = null;
+    const stop = () => {
+      if (repeatTimer) clearInterval(repeatTimer);
+      repeatTimer = null;
+    };
+    button.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
       callbacks.onStep(dx, dy);
+      stop();
+      repeatTimer = setInterval(() => callbacks.onStep(dx, dy), 150);
     });
+    button.addEventListener('pointerup', stop);
+    button.addEventListener('pointerleave', stop);
+    button.addEventListener('pointercancel', stop);
   });
 
   const dashButton = document.getElementById('dashBtn');

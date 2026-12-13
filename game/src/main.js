@@ -9,6 +9,7 @@ import {
   hashSeed, rngFromSeed, generateMaze, openNeighbors, bfsPath, bfsDistances,
   placeEntities, optimalRouteLength, levelConfig, scoreRun,
   hintRoute, nearestHunterDistance, trapRule, optimalRemaining, ledgerState,
+  optimalRoutePath, ghostCellAt, wraithNextCell, exploredPercent, runMedals,
 } from './maze-core.js';
 import { drawScene, cellGeometry } from './render-maze.js';
 import { sfx, setMuted, isMuted } from './audio-synth.js';
@@ -37,6 +38,20 @@ let optimalMoves = 0;
 let player;
 let chasers = [];
 let patrollers = [];
+let wraiths = [];
+// Mode: the ten-depth campaign, the daily seed, or endless depths past 10.
+// The par ghost walks the optimal route at par pace; medals price the run's
+// style; the coach teaches in-run; contrast and motion are the player's.
+let mode = 'campaign';
+let ghostPath = [];
+let parGhost = null;
+let ghostBeaten = false;
+let medals = [];
+let banner = null;
+let coachOn = true;
+let highContrast = localStorage.getItem('labyrinth-contrast') === '1';
+let reducedMotion = localStorage.getItem('labyrinth-motion') === '1'
+  || (localStorage.getItem('labyrinth-motion') === null && matchMedia('(prefers-reduced-motion: reduce)').matches);
 let shardsLeft = new Set();
 let boostsLeft = new Set();
 let visited = new Set();
@@ -110,6 +125,19 @@ function loadLevel(nextLevel, seed) {
     tx: p.spawn[0], ty: p.spawn[1], moving: false, moveStart: 0,
     phase: 0.5 + i * 0.41, kind: 'patroller', waypoints: p.waypoints, waypointIndex: 1 % p.waypoints.length,
   }));
+  wraiths = (entities.wraiths || []).map(([x, y], i) => ({
+    cx: x, cy: y, x, y, tx: x, ty: y, moving: false, moveStart: 0, phase: 0.23 + i * 0.53, kind: 'wraith',
+  }));
+  ghostPath = optimalRoutePath(maze, entities);
+  parGhost = null;
+  ghostBeaten = false;
+  medals = [];
+  banner = {
+    until: performance.now() + 2200,
+    objective: cfg.wraiths > 0
+      ? 'Collect every shard · open the portal · a wraith drifts through walls here'
+      : 'Collect every shard · open the portal · reach the EXIT',
+  };
   shardsLeft = new Set(entities.shards.map(([x, y]) => `${x},${y}`));
   boostsLeft = new Set(entities.boosts.map(([x, y]) => `${x},${y}`));
   traps = entities.traps || [];
@@ -286,7 +314,7 @@ function resolveTrap(now) {
     const dist = bfsDistances(maze, player.cx, player.cy);
     let nearest = null;
     let best = Infinity;
-    for (const hunter of [...chasers, ...patrollers]) {
+    for (const hunter of [...chasers, ...patrollers, ...wraiths]) {
       const d = dist[hunter.cy * maze.cols + hunter.cx];
       if (d >= 0 && d < best) {
         best = d;
@@ -399,6 +427,44 @@ function updateHunter(hunter, stepMs, now, stepFn) {
   }
 }
 
+// A wraith steps toward the player through walls (wraithNextCell ignores
+// the maze's walls entirely): slow, relentless, and impossible to shake by
+// routing — only distance and the exit end its hunt.
+function wraithStep(wraith, now) {
+  const [nx, ny] = wraithNextCell(maze, wraith.cx, wraith.cy, player.cx, player.cy);
+  if (nx === wraith.cx && ny === wraith.cy) return;
+  wraith.tx = nx;
+  wraith.ty = ny;
+  wraith.moving = true;
+  wraith.moveStart = now;
+  if (Math.abs(nx - player.cx) + Math.abs(ny - player.cy) <= 4) sfx.wraith();
+}
+
+// The par ghost: the optimal route walked at par pace. Its lead over the
+// player is measured in route steps — ghost index minus the player's own
+// optimal progress — so "ghost +3 ahead" means three perfect steps ahead.
+function updateParGhost(now) {
+  const ghost = ghostCellAt(ghostPath, elapsed, cfg.parSeconds);
+  if (!ghost) {
+    parGhost = null;
+    return;
+  }
+  const playerProgress = optimalMoves - optimalRemaining(maze, entities, player.cx, player.cy, shardsLeft);
+  const [gx, gy] = ghost.cell;
+  // Smooth the ghost between route cells at par pace.
+  const exact = ghost.fraction * ghostPath.length;
+  const next = ghostPath[Math.min(ghostPath.length - 1, ghost.index + 1)] || ghost.cell;
+  const blend = Math.min(1, exact - ghost.index);
+  parGhost = {
+    x: gx + (next[0] - gx) * blend,
+    y: gy + (next[1] - gy) * blend,
+    index: ghost.index,
+    done: ghost.done,
+    aheadBy: ghost.index - playerProgress,
+  };
+  if (ghost.done && !ghostBeaten) ghostBeaten = false;
+}
+
 function onHit(now) {
   hits++;
   shake = 11;
@@ -489,8 +555,39 @@ function currentLedger() {
   });
 }
 
+// Medals are priced live from the same facts as the score, so the ledger's
+// medal count and the win screen's chips can never disagree.
+function updateLiveMedals() {
+  medals = runMedals(cfg, {
+    hits,
+    trapHits,
+    vaultsOpened: vaultsOpenedSet.size,
+    vaultsTotal: (entities.vaults || []).length,
+    seconds: elapsed / 1000,
+    ghostBeaten: ghostBeaten || (state === 'play' && parGhost && !parGhost.done && elapsed / 1000 < cfg.parSeconds && shardsLeft.size === 0),
+    exploredPercent: exploredPercent(maze, visited.size),
+    comboBonus: comboBonusTotal,
+  });
+}
+
+// The coach teaches one thing at a time, in the order the run needs it:
+// shards first, then the key, then danger, then the open portal. It only
+// speaks while coachOn and only on the campaign's teaching depths.
+function coachText() {
+  if (!coachOn || state !== 'play' || level > 3) return null;
+  if (shardsLeft.size === 0) return 'Portal open — reach the EXIT!';
+  if (dangerDistance <= 3) return 'Sentinel close — dash with Shift, break its line!';
+  if ((entities.vaults || []).length > 0 && !hasKey && shardsGot >= 1) return 'Find the brass key — it opens every VAULT (+400)';
+  if (hasKey && vaultsOpenedSet.size < (entities.vaults || []).length) return 'Key carried — step into a VAULT to bank +400';
+  if (shardsGot === 0) return 'Collect every ◆ shard to open the portal';
+  return 'Chain shards fast for combo bonuses — race the PAR ghost';
+}
+
 function winLevel() {
   lastResult = liveScore();
+  ghostBeaten = elapsed / 1000 < cfg.parSeconds;
+  updateLiveMedals();
+  if (medals.some((m) => m.earned)) sfx.medal();
   campaignScore += lastResult.total;
   const bestKey = `labyrinth-best-L${level}`;
   const previousBest = Number(localStorage.getItem(bestKey) || 0);
@@ -501,7 +598,9 @@ function winLevel() {
   }
   sfx.win();
   burst(entities.exit[0], entities.exit[1], '#37f5ff', 42);
-  state = level >= 10 ? 'campaign' : 'win';
+  burst(entities.exit[0], entities.exit[1], '#ffd94d', 30);
+  // Endless mode never completes: depth 10 cleared is just the door to 11.
+  state = level >= 10 && mode !== 'endless' ? 'campaign' : 'win';
   announce(`Level ${level} clear. Score ${lastResult.total}, grade ${lastResult.grade}.`);
   showWin();
   updateHud();
@@ -529,17 +628,19 @@ function showTitle() {
   state = 'title';
   showOverlay(`
     <h2>LABYRINTH</h2>
-    <p>Ten neon depths — cyan shallows to the crimson abyss. Collect every <b style="color:#ffd94d">shard</b>, open the portal, and stay ahead of the sentinels: chasers hunt by shortest path, patrollers pace their loops, and the fog closes in as you descend.</p>
-    <p style="margin-top:6px">🗝 One <b style="color:#ffd94d">brass key</b> per depth opens its sealed <b style="color:#ffb347">vaults</b> (+400 each) · <b style="color:#ff5c5c">spikes</b> +3s & knockback · <b style="color:#5cc878">mire</b> slows you · <b style="color:#ffb347">alarms</b> wake hunters · the <b>turn ledger</b> prices every move against the optimal route, live.</p>
+    <p>Ten neon depths — cyan shallows to the crimson abyss — then the endless descent. Collect every <b style="color:#ffd94d">shard</b>, open the portal, and stay ahead of the sentinels: chasers hunt by shortest path, patrollers pace their loops, <b style="color:#a78bff">wraiths drift through walls</b>, and the fog closes in as you descend.</p>
+    <p style="margin-top:6px">🗝 One <b style="color:#ffd94d">brass key</b> per depth opens its sealed <b style="color:#ffb347">vaults</b> (+400 each) · <b style="color:#ff5c5c">spikes</b> +3s & knockback · <b style="color:#5cc878">mire</b> slows you · <b style="color:#ffb347">alarms</b> wake hunters · race the <b style="color:#37f5ff">PAR ghost</b> on the optimal route · earn 6 <b style="color:#ffd94d">medals</b> · the <b>turn ledger</b> prices every move, live.</p>
     ${depthsHtml()}
     <p>Seed <b style="color:#37f5ff">${seedText}</b> · same seed, same labyrinth · share <b>?seed=${seedText}</b> and race it · click a depth to start there</p>
     <div class="btns">
-      <button class="primary" id="startBtn">▶ DESCEND</button>
-      <button id="dailyBtn">Daily seed</button>
+      <button class="primary" id="startBtn">▶ CAMPAIGN</button>
+      <button id="dailyBtn">📅 Daily seed</button>
+      <button id="endlessBtn">∞ Endless depths</button>
       <button id="howBtn">How to play</button>
     </div>`);
-  $('startBtn').onclick = () => { sfx.click(); campaignScore = 0; loadLevel(Math.min(unlockedLevel, 10)); state = 'play'; hideOverlay(); };
-  $('dailyBtn').onclick = () => { sfx.click(); loadLevel(1, dailySeed()); showTitle(); };
+  $('startBtn').onclick = () => { sfx.click(); mode = 'campaign'; campaignScore = 0; loadLevel(Math.min(unlockedLevel, 10)); state = 'play'; hideOverlay(); };
+  $('dailyBtn').onclick = () => { sfx.click(); mode = 'daily'; campaignScore = 0; loadLevel(1, dailySeed()); state = 'play'; hideOverlay(); };
+  $('endlessBtn').onclick = () => { sfx.click(); mode = 'endless'; campaignScore = 0; loadLevel(11); state = 'play'; hideOverlay(); };
   $('howBtn').onclick = showHow;
   overlay.querySelectorAll('.depths span').forEach((dot) => {
     dot.style.cursor = 'pointer';
@@ -547,6 +648,7 @@ function showTitle() {
       const target = Number(dot.dataset.level);
       if (target <= unlockedLevel) {
         sfx.click();
+        mode = 'campaign';
         campaignScore = 0;
         loadLevel(target);
         state = 'play';
@@ -562,6 +664,7 @@ function showHow() {
     <p><b>Move</b> WASD / arrows / swipe, or <b>click a cell</b> to walk there. <b>Dash</b> Shift (drains stamina; green boost pads refill it). <b>H</b> hint reveals the shortest route — 3 charges, each costs score. <b>B</b> breadcrumbs, <b>P</b> pause, <b>R</b> restart, <b>M</b> mute.</p>
     <p style="margin-top:8px">Grab all shards to unlock the portal at the maze's farthest point. Chain shards quickly for combo bonuses. A sentinel touch sends you back to the entrance with a +5s penalty. Score rewards speed, few moves against the optimal route, and clean runs — chase the <b style="color:#ffd94d">S</b> grade.</p>
     <p style="margin-top:8px"><b style="color:#ffd94d">Vaults & key:</b> from depth 2, sealed brass vaults hide bonus shards (+400). One brass key per depth opens every gate — detour or skip, the ledger shows the price. <b style="color:#ff5c5c">Spikes</b> cost +3s and knock you back to your last safe cell; <b style="color:#5cc878">mire</b> makes steps from it crawl; <b style="color:#ffb347">alarms</b> speed the nearest hunter for 5s. The <b>turn ledger</b> (right panel) tracks moves vs optimal, time vs par, penalties and your projected grade. Each depth band wears its own colour: cyan, violet, amber, crimson.</p>
+    <p style="margin-top:8px"><b style="color:#a78bff">Wraiths</b> (depth 5+): translucent hunters that drift straight through walls, slowly — no corridor shakes them, only distance and the exit do. Danger arrows ring you and point at hunters the fog hides. <b style="color:#37f5ff">Par ghost:</b> a hollow runner walks the optimal route at par pace — beat it to the portal for the GHOST BEATER medal. Six <b style="color:#ffd94d">medals</b> (clean run, vault raider, speedster, ghost beater, explorer, combo master) price your style. <b>Endless depths</b> continue past depth 10 forever, harder and larger. Keys: <b>T</b> coach, <b>V</b> high contrast, <b>N</b> reduced motion.</p>
     <div class="btns"><button class="primary" id="backBtn">Back</button></div>`);
   $('backBtn').onclick = showTitle;
 }
@@ -569,15 +672,18 @@ function showHow() {
 function showWin() {
   const r = lastResult;
   const done = state === 'campaign';
+  const medalChips = medals.map((m) => `<span class="medal${m.earned ? ' earned' : ''}">${m.earned ? '★' : '☆'} ${m.label}</span>`).join('');
   showOverlay(`
     <div class="grade">${r.grade}</div>
-    <h2>${done ? 'CAMPAIGN COMPLETE' : `LEVEL ${level} CLEAR`}</h2>
-    <p>Score <b style="color:#37f5ff">${r.total.toLocaleString()}</b> · time ${(elapsed / 1000).toFixed(1)}s vs par ${cfg.parSeconds}s · moves ${moves} vs optimal ${optimalMoves} · route efficiency ${r.efficiencyPercent}%<br>
+    <h2>${done ? 'CAMPAIGN COMPLETE' : `${cfg.depthLabel} CLEAR`}</h2>
+    <p>Score <b style="color:#37f5ff">${r.total.toLocaleString()}</b> · time ${(elapsed / 1000).toFixed(1)}s vs par ${cfg.parSeconds}s · moves ${moves} vs optimal ${optimalMoves} · route efficiency ${r.efficiencyPercent}% · explored ${exploredPercent(maze, visited.size)}%<br>
+    ${ghostBeaten ? '<b style="color:#37f5ff">◌ PAR GHOST BEATEN</b> — you reached the portal before par pace' : '◌ The par ghost finished first this time'}<br>
     time bonus +${r.timeBonus} · shards +${r.shardBonus}${r.comboBonus ? ` · combo +${r.comboBonus}` : ''}${r.boostBonus ? ` · boosts +${r.boostBonus}` : ''}${r.vaultBonus ? ` · <span style="color:#ffb347">vault bonus +${r.vaultBonus} (${vaultsOpenedSet.size} opened)</span>` : ''}${r.cleanBonus ? ` · clean run +${r.cleanBonus}` : ''} · efficiency +${r.efficiencyBonus}<br>
     penalties: moves −${r.movePenalty}${r.hintPenalty ? ` · hints −${r.hintPenalty}` : ''}${r.hitPenalty ? ` · hits −${r.hitPenalty}` : ''}${r.trapPenalty ? ` · traps −${r.trapPenalty}` : ''} · time penalties +${penaltySeconds + hits * 5}s · hits ${hits} · traps sprung ${trapHits}<br>
     Campaign total <b style="color:#ffd94d">${campaignScore.toLocaleString()}</b></p>
+    <div class="medals">${medalChips}</div>
     <div class="btns">
-      ${done ? '<button class="primary" id="againBtn">↻ NEW RUN</button>' : '<button class="primary" id="nextBtn">▼ DESCEND DEEPER</button>'}
+      ${done ? '<button class="primary" id="againBtn">↻ NEW RUN</button>' : `<button class="primary" id="nextBtn">${mode === 'endless' && level >= 10 ? '▼ DESCEND ∞' : '▼ DESCEND DEEPER'}</button>`}
       <button id="retryBtn">Retry level</button>
       <button id="titleBtn">Title</button>
     </div>`);
@@ -598,13 +704,18 @@ function showPause() {
 }
 
 function updateHud() {
-  $('hLevel').textContent = level;
+  $('hLevel').textContent = cfg.endless ? `${level} ∞` : level;
+  $('hMode').textContent = mode === 'endless' ? 'ENDLESS' : mode === 'daily' ? 'DAILY' : 'CAMPAIGN';
   $('hTime').textContent = (elapsed / 1000).toFixed(1);
   $('hShards').textContent = `${shardsGot}/${cfg.shards}`;
   $('hMoves').textContent = moves;
   $('hHints').textContent = hintCharges;
   $('hKey').textContent = hasKey ? '🗝 KEY' : (entities.vaults || []).length ? '🔒 no key' : '—';
   $('hVaults').textContent = `${vaultsOpenedSet.size}/${(entities.vaults || []).length}`;
+  $('hExplored').textContent = `${exploredPercent(maze, visited.size)}%`;
+  $('hGhost').textContent = parGhost
+    ? parGhost.done ? 'finished' : parGhost.aheadBy > 0 ? `+${parGhost.aheadBy} ahead` : parGhost.aheadBy < 0 ? `you +${-parGhost.aheadBy}` : 'tied'
+    : '—';
   $('hGrade').textContent = state === 'title' ? '—' : currentLedger().projectedGrade;
   // On the title screen no run exists yet, so the score reads zero; in a run
   // it is the live projection, bleeding away as time and moves accumulate.
@@ -625,6 +736,18 @@ const input = createInput(canvas, {
   onStep: (dx, dy) => tryStep(dx, dy),
   onWalkTo: (x, y) => walkTo(x, y),
   onHint: () => useHint(),
+  onToggleCoach: () => { coachOn = !coachOn; $('coachBtn').textContent = coachOn ? '🎓 Coach on' : '🎓 Coach off'; },
+  onToggleContrast: () => {
+    highContrast = !highContrast;
+    localStorage.setItem('labyrinth-contrast', highContrast ? '1' : '0');
+    document.body.classList.toggle('contrast', highContrast);
+    $('contrastBtn').textContent = highContrast ? '◐ Contrast on' : '◐ Contrast';
+  },
+  onToggleMotion: () => {
+    reducedMotion = !reducedMotion;
+    localStorage.setItem('labyrinth-motion', reducedMotion ? '1' : '0');
+    $('motionBtn').textContent = reducedMotion ? '✋ Motion reduced' : '✋ Motion';
+  },
   onToggleBreadcrumbs: () => { breadcrumbs = !breadcrumbs; },
   onToggleMute: () => { setMuted(!isMuted()); $('muteBtn').textContent = isMuted() ? '🔇 Muted' : '🔊 Sound'; },
   onTogglePause: () => {
@@ -635,7 +758,7 @@ const input = createInput(canvas, {
     if (state === 'play' || state === 'pause') { loadLevel(level); state = 'play'; hideOverlay(); }
   },
   onConfirm: () => {
-    if (state === 'title') { campaignScore = 0; loadLevel(Math.min(unlockedLevel, 10)); state = 'play'; hideOverlay(); }
+    if (state === 'title') { mode = 'campaign'; campaignScore = 0; loadLevel(Math.min(unlockedLevel, 10)); state = 'play'; hideOverlay(); }
     else if (state === 'win') { loadLevel(level + 1); state = 'play'; hideOverlay(); }
     else if (state === 'campaign') { campaignScore = 0; loadLevel(1); state = 'play'; hideOverlay(); }
   },
@@ -643,6 +766,20 @@ const input = createInput(canvas, {
 }, cellFromPoint);
 
 $('hintBtn').onclick = () => useHint();
+$('coachBtn').onclick = () => { coachOn = !coachOn; $('coachBtn').textContent = coachOn ? '🎓 Coach on' : '🎓 Coach off'; };
+$('contrastBtn').onclick = () => {
+  highContrast = !highContrast;
+  localStorage.setItem('labyrinth-contrast', highContrast ? '1' : '0');
+  document.body.classList.toggle('contrast', highContrast);
+  $('contrastBtn').textContent = highContrast ? '◐ Contrast on' : '◐ Contrast';
+};
+$('motionBtn').onclick = () => {
+  reducedMotion = !reducedMotion;
+  localStorage.setItem('labyrinth-motion', reducedMotion ? '1' : '0');
+  $('motionBtn').textContent = reducedMotion ? '✋ Motion reduced' : '✋ Motion';
+};
+if (highContrast) { document.body.classList.add('contrast'); $('contrastBtn').textContent = '◐ Contrast on'; }
+if (reducedMotion) $('motionBtn').textContent = '✋ Motion reduced';
 $('pauseBtn').onclick = () => {
   if (state === 'play') { state = 'pause'; showPause(); }
   else if (state === 'pause') { state = 'play'; startMs = performance.now() - elapsed; hideOverlay(); }
@@ -686,7 +823,9 @@ function tick(now) {
 
     for (const hunter of chasers) updateHunter(hunter, hunter.alertUntil && now < hunter.alertUntil ? cfg.chaserStepMs * 0.55 : cfg.chaserStepMs, now, chaserStep);
     for (const hunter of patrollers) updateHunter(hunter, hunter.alertUntil && now < hunter.alertUntil ? cfg.patrollerStepMs * 0.55 : cfg.patrollerStepMs, now, patrollerStep);
-    for (const hunter of [...chasers, ...patrollers]) {
+    for (const wraith of wraiths) updateHunter(wraith, wraith.alertUntil && now < wraith.alertUntil ? cfg.wraithStepMs * 0.6 : cfg.wraithStepMs, now, wraithStep);
+    updateParGhost(now);
+    for (const hunter of [...chasers, ...patrollers, ...wraiths]) {
       const dx = hunter.x - player.x;
       const dy = hunter.y - player.y;
       if (dx * dx + dy * dy < 0.22 && now >= invulnUntil) {
@@ -699,7 +838,12 @@ function tick(now) {
       lastDangerAt = now;
       cachedLedger = currentLedger();
       $('hGrade').textContent = cachedLedger.projectedGrade;
-      dangerDistance = nearestHunterDistance(maze, player.cx, player.cy, [...chasers, ...patrollers]);
+      dangerDistance = nearestHunterDistance(maze, player.cx, player.cy, [...chasers, ...patrollers, ...wraiths]);
+      updateLiveMedals();
+      $('hExplored').textContent = `${exploredPercent(maze, visited.size)}%`;
+      $('hGhost').textContent = parGhost
+        ? parGhost.done ? 'finished' : parGhost.aheadBy > 0 ? `+${parGhost.aheadBy} ahead` : parGhost.aheadBy < 0 ? `you +${-parGhost.aheadBy}` : 'tied'
+        : '—';
       if (dangerDistance <= 3 && now - lastDangerSoundAt > 750) {
         lastDangerSoundAt = now;
         sfx.danger();
@@ -715,16 +859,20 @@ function tick(now) {
     p.vy *= 0.94;
   }
   floaters = floaters.filter((f) => now - f.born < 1100);
+  if (reducedMotion) shake = 0;
   if (shake > 0) {
     shake *= 0.85;
     if (shake < 0.4) shake = 0;
   }
 
   drawScene(ctx, canvas, {
-    state, cfg, maze, entities, player, chasers, patrollers,
-    shardsLeft, boostsLeft, visited, breadcrumbs, particles, floaters, trail,
+    state, cfg, maze, entities, player, chasers, patrollers, wraiths,
+    shardsLeft, shardsGot, boostsLeft, visited, breadcrumbs, particles, floaters, trail,
     hintTrail, hintTarget, hintUntil, invulnUntil, dangerDistance, shake,
     traps, vaultsOpenedSet, hasKey, keyTaken,
+    parGhost, medals, exploredPct: exploredPercent(maze, visited.size),
+    banner, coachText: sceneFrozen ? null : coachText(),
+    highContrast, reducedMotion,
     ledger: state === 'title' ? null : cachedLedger || currentLedger(),
   }, now);
   requestAnimationFrame(tick);
@@ -866,6 +1014,7 @@ function stageCoverScene() {
   sceneFrozen = true;
   const walked = stageRouteWalk(0.55);
   expandExplored(trail);
+  expandExplored([...visited].map((key) => key.split(',').map(Number)));
   // Keep one shard in play near the action so the goal is on screen.
   if (shardsLeft.size === 0) {
     const dist = bfsDistances(maze, player.cx, player.cy);
@@ -888,23 +1037,29 @@ function stageCoverScene() {
   startMs = performance.now() - elapsed;
   stamina = 0.68;
   combo = 2;
-  comboBonusTotal = 100;
+  comboBonusTotal = 300;
   trapHits = 1;
   penaltySeconds = 3;
+  banner = null;
   stageKeyAndVault();
   const taken = new Set([`${player.cx},${player.cy}`]);
   placeHunterAtRing(chasers[0], 3, taken);
   placeHunterAtRing(chasers[1] || patrollers[0], 5, taken);
   if (patrollers[0] && chasers[1]) placeHunterAtRing(patrollers[0], 6, taken);
+  // The wraith drifts in from the fog's edge, mid-phase through a wall.
+  placeHunterAtRing(wraiths[0], 4, taken);
   stageTrapNear('spike', 2, taken);
+  stageTrapNear('mire', 3, taken);
   stageTrapNear('alarm', 4, taken);
   dangerDistance = 3;
   useHint();
   hintUntil = performance.now() + 60000;
   sceneFrozen = true;
+  updateParGhost(performance.now());
   burst(player.cx, player.cy, '#ffd94d', 14);
   addFloater(player.cx - 2, player.cy, '+350 COMBO x2', '#ffd94d', performance.now());
   cachedLedger = currentLedger();
+  updateLiveMedals();
   updateHud();
 }
 
@@ -914,11 +1069,13 @@ function stageFogScene() {
   sceneFrozen = true;
   const walked = stageRouteWalk(0.48);
   expandExplored(trail);
+  expandExplored([...visited].map((key) => key.split(',').map(Number)));
   moves = walked + 14;
   elapsed = 58400;
   startMs = performance.now() - elapsed;
   trapHits = 2;
   penaltySeconds = 3;
+  banner = null;
   stageKeyAndVault();
   const taken = new Set([`${player.cx},${player.cy}`]);
   stageTrapNear('spike', 2, taken);
@@ -926,10 +1083,16 @@ function stageFogScene() {
   stageTrapNear('alarm', 3, taken);
   placeHunterAtRing(chasers[0], 4, taken);
   placeHunterAtRing(chasers[1] || patrollers[0], 6, taken);
+  // Two wraiths close in through the crimson fog, one already alerted.
+  placeHunterAtRing(wraiths[0], 3, taken);
+  placeHunterAtRing(wraiths[1], 5, taken);
+  if (wraiths[0]) wraiths[0].alertUntil = performance.now() + 60000;
   dangerDistance = 2;
+  updateParGhost(performance.now());
   burst(player.cx, player.cy, '#ffb347', 10);
   addFloater(player.cx, player.cy, 'ALARM!', '#ffb347', performance.now());
   cachedLedger = currentLedger();
+  updateLiveMedals();
   updateHud();
 }
 
@@ -938,11 +1101,14 @@ function stageWinScene() {
   hideOverlay();
   stageRouteWalk(1);
   expandExplored(trail);
+  // A thorough run: the explored map is nearly complete at the portal.
+  expandExplored([...visited].map((key) => key.split(',').map(Number)));
+  banner = null;
   hasKey = true;
   keyTaken = true;
   for (const vault of entities.vaults || []) vaultsOpenedSet.add(`${vault.x},${vault.y}`);
-  trapHits = 1;
-  penaltySeconds = 3;
+  trapHits = 0;
+  penaltySeconds = 0;
   elapsed = 42100;
   moves = optimalMoves + 18;
   hits = 0;
@@ -951,6 +1117,7 @@ function stageWinScene() {
   hintsUsed = 1;
   hintCharges = cfg.hintCharges - 1;
   startMs = performance.now() - elapsed;
+  updateParGhost(performance.now());
   cachedLedger = currentLedger();
   winLevel();
 }

@@ -72,6 +72,11 @@ export const sfx = {
     [523, 659, 784, 1046].forEach((freq, i) => tone(freq, 0.22, 'triangle', 0.09, 0, i * 0.11));
     tone(1318, 0.4, 'sine', 0.06, 0, 0.46);
   },
+  // A medal earned: a bright two-note chime over the win fanfare.
+  medal() {
+    tone(1568, 0.14, 'triangle', 0.07, 0, 0.55);
+    tone(2093, 0.22, 'sine', 0.06, 0, 0.66);
+  },
   click() {
     tone(660, 0.05, 'triangle', 0.04);
   },
@@ -96,5 +101,11 @@ export const sfx = {
   mire() {
     tone(180, 0.22, 'sine', 0.07, -90);
     tone(120, 0.26, 'triangle', 0.05, -40, 0.05);
+  },
+  // A wraith's whisper: a soft falling tone, quieter than the danger pulse,
+  // heard when one drifts within four cells — through any wall.
+  wraith() {
+    tone(660, 0.3, 'sine', 0.028, -320);
+    tone(440, 0.36, 'sine', 0.02, -200, 0.08);
   },
 };
