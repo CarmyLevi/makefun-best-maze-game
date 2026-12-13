@@ -18,7 +18,19 @@ priced live by the **turn ledger**: moves vs optimal-so-far, time vs par,
 penalties banked, and the grade (S/A/B/C/D) your run is heading for.
 Three **traps** guard the corridors: spikes (+3s and a knockback to your
 last safe cell), mire (steps from it crawl), and alarms (the nearest
-hunter speeds up for 5s).
+hunter speeds up for 5s). From depth 5, **wraiths** drift straight
+through walls toward you — slow, translucent, and impossible to shake by
+routing; danger arrows ring you and point at hunters the fog hides. A
+**par ghost** walks the optimal route at exactly par pace: beat it to
+the portal and the run was faster than par. Six **medals** (clean run,
+vault raider, speedster, ghost beater, explorer, combo master) price
+your style beyond the raw score, the **objectives panel** tracks shards,
+key, vaults, portal, ghost race and explored percent at a glance, and
+**endless depths** continue past depth 10 forever — larger, harder,
+themes cycling with an ∞. Modes: campaign, daily seed, endless. An
+in-game **coach** teaches one step at a time (T), with high-contrast
+walls (V) and reduced motion (N) for accessibility, full keyboard play,
+and hold-to-move touch controls.
 
 ## Play
 
@@ -46,12 +58,14 @@ a seed (`?seed=...`) and race the same maze, vaults and traps included.
 
 - `game/src/maze-core.js` — pure rules: seeded generation (backtracker +
   braiding for escape loops), BFS pathfinding, entity placement (shards,
-  hunters, vaults + brass key, three trap kinds), depth themes, the
-  ten-level campaign curve, scoring and the turn-ledger projection.
-  Node-testable, no DOM.
+  hunters, wraiths, vaults + brass key, three trap kinds), depth themes,
+  the campaign + endless depth curve, scoring, the turn-ledger
+  projection, the par ghost's optimal route, wraith drift, explored
+  percent and run medals. Node-testable, no DOM.
 - `game/src/render-maze.js` — all canvas painting: lantern fog of war with
-  an explored-memory map, minimap, turn ledger + trap legend panel, vault
-  gates, hint trail, danger vignette, particles.
+  an explored-memory map, minimap, objectives panel, turn ledger + legend,
+  vault gates, wraiths, the par ghost, danger arrows, depth banner,
+  coach strip, hint trail, danger vignette, particles.
 - `game/src/input-controls.js` — keyboard, mouse click-to-walk and touch.
 - `game/src/audio-synth.js` — WebAudio-synthesized effects, no audio files.
 - `game/src/main.js` — the game shell: state, hunters, timing and flow.

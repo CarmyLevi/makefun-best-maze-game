@@ -1,6 +1,9 @@
 // LABYRINTH // Neon Depths — make.fun best-maze-game entry hand-in (Node 22, standard library only).
 // The game is this directory's game/ folder: plain static files a desktop browser loads offline
-// (game/index.html plus its ES modules, no library, no network request). This program copies
+// (game/index.html plus its ES modules, no library, no network request). Ten seeded depths with
+// vaults, traps, wall-phasing wraiths, a par ghost racing the optimal route, six medals, an
+// objectives panel and endless depths past 10 — all of it in game/src/, tested by tests/.
+// This program copies
 // game/ and screenshots/ from beside this file to /output and writes /output/dossier.json with
 // the vendored make.fun library, exactly as the kit's starter does. It runs twice in the grader
 // and both runs write the same bytes: the copy is verbatim and buildDossier is deterministic.
@@ -37,7 +40,9 @@ if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), joi
 // The scorer's own caps (reference/gate.json): only text_max_bytes shapes the bytes; the others refuse an entry the
 // scorer would refuse (more than 4 screenshots or one over 256 KiB; more than 993 files in game/ or 48 MiB of game
 // files, in all, or a path under game/ over 1000 bytes: game/ counts beside /output's own 1000-entry cap, its
-// screenshots/ and dossier.json).
+// screenshots/ and dossier.json). The four screenshots are staged by shots.json scenes (cover, fog, win, title)
+// at 1280x800 — long side at the 1280 cap, short side above the 480 floor, each well under 256 KiB — and show
+// the v3 wraith, par ghost, objectives panel and medals in real renders of game/src/.
 const caps: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
