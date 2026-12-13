@@ -20,8 +20,24 @@
   }
   .sub { font-size: 12px; letter-spacing: .3em; color: #7f93c4; margin-top: 2px; }
   #hud {
-    display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; align-items: center;
-    font-size: 14px; padding: 8px 10px 4px; font-variant-numeric: tabular-nums;
+    display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; align-items: center;
+    font-size: 15px; padding: 8px 10px 4px; font-variant-numeric: tabular-nums;
+  }
+  body.contrast { background: #000; color: #fff; }
+  body.contrast #hud, body.contrast #controls { color: #eaf4ff; }
+  body.contrast button { border-color: #37f5ff; color: #fff; }
+  button:focus-visible, .depths span:focus-visible { outline: 3px solid #ffd94d; outline-offset: 2px; }
+  .medals { display: flex; gap: 7px; flex-wrap: wrap; justify-content: center; margin-top: 12px; max-width: 640px; }
+  .medal {
+    font-size: 12.5px; letter-spacing: .06em; padding: 5px 11px; border-radius: 20px;
+    border: 1px solid #2b3d7d; color: #5f74ad; background: rgba(10,14,36,.7);
+  }
+  .medal.earned {
+    color: #ffd94d; border-color: #ffd94d; background: rgba(64,48,4,.55);
+    box-shadow: 0 0 14px rgba(255,217,77,.25); font-weight: 700;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
   }
   #hud b { color: #37f5ff; }
   #hud .gold { color: #ffd94d; }
@@ -66,6 +82,7 @@
 </header>
 <div id="hud">
   <span>LEVEL <b id="hLevel">1</b>/10</span>
+  <span>MODE <b id="hMode">CAMPAIGN</b></span>
   <span>TIME <b id="hTime">0.0</b>s</span>
   <span>SHARDS <b class="gold" id="hShards">0/0</b></span>
   <span>MOVES <b id="hMoves">0</b></span>
@@ -73,6 +90,8 @@
   <span>GRADE <b class="gold" id="hGrade">—</b></span>
   <span id="hKey">—</span>
   <span>VAULTS <b class="gold" id="hVaults">0/0</b></span>
+  <span>EXPLORED <b id="hExplored">0%</b></span>
+  <span>PAR GHOST <b id="hGhost">—</b></span>
   <span>HINTS <b id="hHints">3</b></span>
   <span id="staminaWrap"><div id="stamina"></div></span>
 </div>
@@ -80,17 +99,20 @@
   <button id="hintBtn" title="Reveal the shortest route (H)">🧭 Hint</button>
   <button id="pauseBtn" title="Pause (P)">⏸ Pause</button>
   <button id="restartBtn" title="Restart level (R)">↻ Restart</button>
+  <button id="coachBtn" title="Toggle the in-game coach (T)">🎓 Coach on</button>
+  <button id="contrastBtn" title="High contrast walls and labels (V)">◐ Contrast</button>
+  <button id="motionBtn" title="Reduced motion: no shake or pulsing (N)">✋ Motion</button>
   <button id="muteBtn" title="Mute (M)">🔊 Sound</button>
   <button id="fullBtn" title="Fullscreen">⛶ Fullscreen</button>
 </div>
 <div id="stage">
-  <canvas id="game" width="1060" height="640" aria-label="Labyrinth Neon Depths: move with WASD or arrows, or click a cell to walk there. Collect every shard to open the portal. Find the brass key to open vaults, avoid spikes, mire and alarms, and watch the turn ledger price your run."></canvas>
+  <canvas id="game" width="1060" height="640" aria-label="Labyrinth Neon Depths: move with WASD or arrows, or click a cell to walk there. Collect every shard to open the portal. Find the brass key to open vaults, avoid spikes, mire and alarms, outrun wraiths that drift through walls, race the par ghost on the optimal route, earn medals, and watch the turn ledger price your run. Campaign, daily seed and endless modes."></canvas>
   <div id="overlay"></div>
 </div>
 <p id="status" role="status" aria-live="polite"></p>
 <div id="controls">
-  <b>WASD / Arrows</b> move · <b>Click a cell</b> to walk there · <b>Shift</b> dash · <b>H</b> hint · <b>B</b> breadcrumbs · <b>P</b> pause · <b>R</b> restart · <b>M</b> mute<br>
-  Collect every shard to open the portal. One <b>brass key</b> per depth opens its sealed <b>vaults</b> (+400 each). <b>Spikes</b> +3s & knockback · <b>mire</b> slows your steps · <b>alarms</b> speed the nearest hunter. The <b>turn ledger</b> prices moves vs optimal and projects your grade live. Chasers hunt by shortest path; patrollers loop fixed routes — time them.
+  <b>WASD / Arrows</b> move · <b>Click a cell</b> to walk there · <b>Shift</b> dash · <b>H</b> hint · <b>B</b> breadcrumbs · <b>P</b> pause · <b>R</b> restart · <b>M</b> mute · <b>T</b> coach · <b>V</b> contrast · <b>N</b> reduced motion · touch: swipe, tap a cell, or hold the dpad<br>
+  Collect every shard to open the portal. One <b>brass key</b> per depth opens its sealed <b>vaults</b> (+400 each). <b>Spikes</b> +3s & knockback · <b>mire</b> slows your steps · <b>alarms</b> speed the nearest hunter. <b>Wraiths</b> drift through walls — danger arrows point at hunters the fog hides. Race the <b>PAR ghost</b> on the optimal route, earn 6 <b>medals</b>, and descend past depth 10 in <b>endless mode</b>. The <b>turn ledger</b> prices moves vs optimal and projects your grade live.
 </div>
 <div id="dpad">
   <span class="empty"></span><button data-dir="0,-1">▲</button><span class="empty"></span>
