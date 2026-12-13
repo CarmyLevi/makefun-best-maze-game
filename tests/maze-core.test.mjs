@@ -4,7 +4,8 @@ import {
   WALL_E, WALL_S, WALL_W, WALL_N,
   hashSeed, rngFromSeed, generateMaze, openNeighbors, bfsDistances, bfsPath,
   placeEntities, optimalRouteLength, levelConfig, scoreRun, hintRoute,
-  nearestHunterDistance, isDeadEnd,
+  nearestHunterDistance, isDeadEnd, themeForLevel, trapRule, TRAP_KINDS,
+  optimalRemaining, ledgerState,
 } from '../game/src/maze-core.js';
 
 let passed = 0;
@@ -172,6 +173,127 @@ check('scoreRun grades sensibly and prices hints, hits and combos', () => {
   assert.strictEqual(slow.hitPenalty, 450);
   assert.ok(fast.efficiencyPercent > slow.efficiencyPercent);
   assert.ok(fast.efficiencyPercent <= 100);
+});
+
+check('vaults: sealed dead-end chambers, one brass key, never blocking the exit', () => {
+  const cfg = levelConfig(7);
+  const rng = rngFromSeed(hashSeed('20261212-L7'));
+  const maze = generateMaze(cfg.cols, cfg.rows, rng, cfg.braid);
+  const ent = placeEntities(maze, rng, cfg);
+  assert.strictEqual(ent.vaults.length, 3, 'depth 7 should seed 3 vaults');
+  assert.ok(ent.key, 'a level with vaults must place the brass key');
+  const dist = bfsDistances(maze, 0, 0);
+  const occupied = new Set(['0,0', ent.exit.join(','), ent.key.join(','), ...ent.shards.map((s) => s.join(',')), ...ent.boosts.map((s) => s.join(','))]);
+  for (const vault of ent.vaults) {
+    assert.ok(!occupied.has(`${vault.x},${vault.y}`), 'vault overlaps another entity');
+    assert.ok(dist[vault.y * maze.cols + vault.x] >= 6, 'vault too close to start');
+    // The gate cell is a real neighbour of the chamber.
+    assert.ok(openNeighbors(maze, vault.x, vault.y).some(([x, y]) => x === vault.gateX && y === vault.gateY), 'vault gate must open onto the chamber');
+    // Sealing every vault (treating them as walls) still leaves the exit and
+    // every shard reachable: vaults are bonus, never a lock on finishing.
+    const sealed = new Set(ent.vaults.map((v) => `${v.x},${v.y}`));
+    const seen = new Set(['0,0']);
+    const queue = [[0, 0]];
+    while (queue.length) {
+      const [x, y] = queue.shift();
+      for (const [nx, ny] of openNeighbors(maze, x, y)) {
+        const k = `${nx},${ny}`;
+        if (!seen.has(k) && !sealed.has(k)) {
+          seen.add(k);
+          queue.push([nx, ny]);
+        }
+      }
+    }
+    assert.ok(seen.has(ent.exit.join(',')), 'exit must stay reachable with vaults sealed');
+    for (const shard of ent.shards) assert.ok(seen.has(shard.join(',')), 'shards must stay reachable with vaults sealed');
+    assert.ok(seen.has(ent.key.join(',')), 'key must stay reachable with vaults sealed');
+  }
+  // Depth 1 has no vaults and no key.
+  const cfg1 = levelConfig(1);
+  const rng1 = rngFromSeed(hashSeed('20261212-L1'));
+  const maze1 = generateMaze(cfg1.cols, cfg1.rows, rng1, cfg1.braid);
+  const ent1 = placeEntities(maze1, rng1, cfg1);
+  assert.strictEqual(ent1.vaults.length, 0);
+  assert.strictEqual(ent1.key, null);
+});
+
+check('traps: three kinds, distinct rules, seeded placement off entities', () => {
+  assert.deepStrictEqual([...TRAP_KINDS].sort(), ['alarm', 'mire', 'spike']);
+  assert.strictEqual(trapRule('spike').timePenaltyMs, 3000);
+  assert.strictEqual(trapRule('spike').knockback, true);
+  assert.ok(trapRule('mire').moveMultiplier > 2, 'mire must slow steps');
+  assert.strictEqual(trapRule('mire').timePenaltyMs, 0);
+  assert.ok(trapRule('alarm').alertMs >= 4000, 'alarm must wake a hunter');
+  assert.strictEqual(trapRule('bogus'), null);
+  const cfg = levelConfig(8);
+  const rng = rngFromSeed(hashSeed('20261212-L8'));
+  const maze = generateMaze(cfg.cols, cfg.rows, rng, cfg.braid);
+  const ent = placeEntities(maze, rng, cfg);
+  const byKind = { spike: 0, mire: 0, alarm: 0 };
+  const taken = new Set(['0,0', ent.exit.join(','), ent.key.join(','), ...ent.shards.map((s) => s.join(',')), ...ent.boosts.map((s) => s.join(',')), ...ent.vaults.map((v) => `${v.x},${v.y}`)]);
+  for (const trap of ent.traps) {
+    byKind[trap.kind]++;
+    assert.ok(!taken.has(`${trap.x},${trap.y}`), 'trap overlaps another entity');
+    taken.add(`${trap.x},${trap.y}`);
+  }
+  assert.strictEqual(byKind.spike, cfg.traps.spike);
+  assert.strictEqual(byKind.mire, cfg.traps.mire);
+  assert.strictEqual(byKind.alarm, cfg.traps.alarm);
+  // Deterministic: same seed, same traps and vaults.
+  const rngB = rngFromSeed(hashSeed('20261212-L8'));
+  const mazeB = generateMaze(cfg.cols, cfg.rows, rngB, cfg.braid);
+  const entB = placeEntities(mazeB, rngB, cfg);
+  assert.deepStrictEqual(entB.traps, ent.traps);
+  assert.deepStrictEqual(entB.vaults, ent.vaults);
+  assert.deepStrictEqual(entB.key, ent.key);
+});
+
+check('depth themes shift by band: cyan, violet, amber, crimson', () => {
+  assert.strictEqual(themeForLevel(1).name, 'CYAN SHALLOWS');
+  assert.strictEqual(themeForLevel(3).name, 'CYAN SHALLOWS');
+  assert.strictEqual(themeForLevel(4).name, 'VIOLET DEPTHS');
+  assert.strictEqual(themeForLevel(6).name, 'VIOLET DEPTHS');
+  assert.strictEqual(themeForLevel(7).name, 'AMBER VAULTS');
+  assert.strictEqual(themeForLevel(8).name, 'AMBER VAULTS');
+  assert.strictEqual(themeForLevel(9).name, 'CRIMSON ABYSS');
+  assert.strictEqual(themeForLevel(10).name, 'CRIMSON ABYSS');
+  const walls = new Set([1, 4, 7, 9].map((L) => themeForLevel(L).wall));
+  assert.strictEqual(walls.size, 4, 'each band needs its own wall colour');
+  assert.strictEqual(levelConfig(5).theme.name, 'VIOLET DEPTHS');
+});
+
+check('ledger: optimal remaining shrinks along the route, grade projects honestly', () => {
+  const cfg = levelConfig(5);
+  const rng = rngFromSeed(hashSeed('20261212-L5'));
+  const maze = generateMaze(cfg.cols, cfg.rows, rng, cfg.braid);
+  const ent = placeEntities(maze, rng, cfg);
+  const optimal = optimalRouteLength(maze, ent);
+  const shardKeys = new Set(ent.shards.map(([x, y]) => `${x},${y}`));
+  assert.strictEqual(optimalRemaining(maze, ent, 0, 0, shardKeys), optimal, 'remaining at start equals the full optimal route');
+  assert.strictEqual(optimalRemaining(maze, ent, ent.exit[0], ent.exit[1], new Set()), 0, 'nothing remains at the exit with all shards');
+  const clean = ledgerState(cfg, {
+    seconds: 20, moves: 40, hits: 0, shardsGot: 2, shardsTotal: cfg.shards,
+    comboBonus: 100, boostsGot: 0, vaultsOpened: 1, vaultsTotal: 2,
+    hintsUsed: 0, trapHits: 0, penaltySeconds: 0,
+    optimalMoves: optimal, optimalRemaining: optimal - 38,
+  });
+  assert.strictEqual(clean.optimalSoFar, 38);
+  assert.strictEqual(clean.projectedMoves, 40 + optimal - 38);
+  assert.ok(['S', 'A'].includes(clean.projectedGrade), `clean run should project S/A, got ${clean.projectedGrade}`);
+  const sloppy = ledgerState(cfg, {
+    seconds: 160, moves: 300, hits: 2, shardsGot: 1, shardsTotal: cfg.shards,
+    comboBonus: 0, boostsGot: 0, vaultsOpened: 0, vaultsTotal: 2,
+    hintsUsed: 3, trapHits: 4, penaltySeconds: 22,
+    optimalMoves: optimal, optimalRemaining: optimal - 30,
+  });
+  assert.ok(sloppy.projectedTotal < clean.projectedTotal, 'penalties and detours must lower the projection');
+  assert.ok(['C', 'D'].includes(sloppy.projectedGrade), `sloppy run should project C/D, got ${sloppy.projectedGrade}`);
+  // Vault bonus is priced into the score.
+  const withVault = scoreRun(cfg, { seconds: 40, moves: 80, hits: 0, shardsGot: 4, vaultsOpened: 2, trapHits: 1, optimalMoves: 75 });
+  const withoutVault = scoreRun(cfg, { seconds: 40, moves: 80, hits: 0, shardsGot: 4, vaultsOpened: 0, trapHits: 1, optimalMoves: 75 });
+  assert.strictEqual(withVault.vaultBonus, 800);
+  assert.strictEqual(withVault.total - withoutVault.total, 800);
+  assert.strictEqual(withVault.trapPenalty, 40);
 });
 
 console.log(`\n${passed} checks passed`);
