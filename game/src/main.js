@@ -6,9 +6,9 @@
 // that pace fixed loops. A run is timed and counted; both cost score.
 
 import {
-  hashSeed, rngFromSeed, generateMaze, openNeighbors, bfsPath,
+  hashSeed, rngFromSeed, generateMaze, openNeighbors, bfsPath, bfsDistances,
   placeEntities, optimalRouteLength, levelConfig, scoreRun,
-  hintRoute, nearestHunterDistance,
+  hintRoute, nearestHunterDistance, trapRule, optimalRemaining, ledgerState,
 } from './maze-core.js';
 import { drawScene, cellGeometry } from './render-maze.js';
 import { sfx, setMuted, isMuted } from './audio-synth.js';
@@ -40,6 +40,16 @@ let patrollers = [];
 let shardsLeft = new Set();
 let boostsLeft = new Set();
 let visited = new Set();
+let traps = [];
+let trapByCell = new Map();
+let vaultsOpenedSet = new Set();
+let hasKey = false;
+let keyTaken = false;
+let trapHits = 0;
+let penaltySeconds = 0;
+let lastSafeCell = [0, 0];
+let alarmArmed = true;
+let wasOnMire = false;
 let moves = 0;
 let hits = 0;
 let shardsGot = 0;
@@ -68,6 +78,7 @@ let lastDangerSoundAt = 0;
 let walkQueue = [];
 let campaignScore = 0;
 let lastResult = null;
+let cachedLedger = null;
 let unlockedLevel = Number(localStorage.getItem('labyrinth-unlocked') || 1);
 // Screenshot scenes stage a frozen mid-run frame: hunters and the clock hold
 // still so the shot is deterministic, and any real input unfreezes the run.
@@ -101,6 +112,15 @@ function loadLevel(nextLevel, seed) {
   }));
   shardsLeft = new Set(entities.shards.map(([x, y]) => `${x},${y}`));
   boostsLeft = new Set(entities.boosts.map(([x, y]) => `${x},${y}`));
+  traps = entities.traps || [];
+  trapByCell = new Map(traps.map((t) => [`${t.x},${t.y}`, t]));
+  vaultsOpenedSet = new Set();
+  hasKey = false;
+  keyTaken = false;
+  trapHits = 0;
+  penaltySeconds = 0;
+  lastSafeCell = [0, 0];
+  alarmArmed = true;
   visited = new Set(['0,0']);
   moves = 0;
   hits = 0;
@@ -133,8 +153,18 @@ function loadLevel(nextLevel, seed) {
 // held keys chain steps without a gap. Click-to-walk fills the same queue
 // from a BFS route; any manual step cancels the route.
 
+function isSealedVault(x, y) {
+  const key = `${x},${y}`;
+  return (entities.vaults || []).some((v) => v.x === x && v.y === y) && !hasKey && !vaultsOpenedSet.has(key);
+}
+
 function canStep(x, y, dx, dy) {
+  if (isSealedVault(x + dx, y + dy)) return false;
   return openNeighbors(maze, x, y).some(([nx, ny]) => nx === x + dx && ny === y + dy);
+}
+
+function trapAt(x, y) {
+  return trapByCell.get(`${x},${y}`) || null;
 }
 
 function tryStep(dx, dy) {
@@ -151,6 +181,10 @@ function tryStep(dx, dy) {
 
 function startStep(dx, dy) {
   if (!canStep(player.cx, player.cy, dx, dy)) {
+    if (isSealedVault(player.cx + dx, player.cy + dy)) {
+      addFloater(player.cx + dx, player.cy + dy, 'SEALED — FIND THE KEY', '#ffb347', performance.now());
+      announce('The vault is sealed. Find the brass key.');
+    }
     sfx.bump();
     return;
   }
@@ -204,8 +238,91 @@ function walkTo(goalX, goalY) {
   }
 }
 
+// Traps resolve the moment a step lands: spikes charge +3s and throw the
+// player back to the last safe cell, mire only slows the steps taken from
+// it, and an alarm wakes the nearest hunter into a 5-second speed burst
+// (re-armed once the player leaves the tile). Every trap hit is banked in
+// the ledger, so a risky shortcut shows its price immediately.
+function resolveTrap(now) {
+  const trap = trapAt(player.cx, player.cy);
+  if (!trap) {
+    lastSafeCell = [player.cx, player.cy];
+    alarmArmed = true;
+    wasOnMire = false;
+    return;
+  }
+  if (trap.kind === 'mire' && !wasOnMire) {
+    wasOnMire = true;
+    sfx.mire();
+    addFloater(player.cx, player.cy, 'MIRE — SLOW', '#5cc878', now);
+  }
+  const rule = trapRule(trap.kind);
+  if (trap.kind === 'spike') {
+    trapHits++;
+    penaltySeconds += rule.timePenaltyMs / 1000;
+    startMs -= rule.timePenaltyMs;
+    shake = 8;
+    sfx.spike();
+    burst(player.cx, player.cy, '#ff5c5c', 18);
+    addFloater(player.cx, player.cy, 'SPIKES +3s', '#ff5c5c', now);
+    announce('Spikes! Three seconds added, knocked back.');
+    player.cx = lastSafeCell[0];
+    player.cy = lastSafeCell[1];
+    player.x = player.cx;
+    player.y = player.cy;
+    player.tx = player.cx;
+    player.ty = player.cy;
+    player.moving = false;
+    player.queuedStep = null;
+    walkQueue = [];
+    invulnUntil = now + 700;
+    updateHud();
+  } else if (trap.kind === 'alarm' && alarmArmed) {
+    alarmArmed = false;
+    trapHits++;
+    sfx.alarm();
+    burst(player.cx, player.cy, '#ffb347', 16);
+    addFloater(player.cx, player.cy, 'ALARM!', '#ffb347', now);
+    const dist = bfsDistances(maze, player.cx, player.cy);
+    let nearest = null;
+    let best = Infinity;
+    for (const hunter of [...chasers, ...patrollers]) {
+      const d = dist[hunter.cy * maze.cols + hunter.cx];
+      if (d >= 0 && d < best) {
+        best = d;
+        nearest = hunter;
+      }
+    }
+    if (nearest) nearest.alertUntil = now + rule.alertMs;
+    announce('Alarm! The nearest sentinel speeds up.');
+    updateHud();
+  }
+}
+
 function collectAtPlayer(now) {
   const key = `${player.cx},${player.cy}`;
+  // The brass key opens every vault gate for the rest of the level.
+  if (entities.key && !keyTaken && player.cx === entities.key[0] && player.cy === entities.key[1]) {
+    keyTaken = true;
+    hasKey = true;
+    burst(player.cx, player.cy, '#ffd94d', 20);
+    addFloater(player.cx, player.cy, 'BRASS KEY', '#ffd94d', now);
+    sfx.key();
+    announce('Brass key taken. Vault gates are open.');
+    updateHud();
+  }
+  // Stepping into a vault with the key banks its bonus shard once.
+  const vault = (entities.vaults || []).find((v) => v.x === player.cx && v.y === player.cy);
+  if (vault && hasKey && !vaultsOpenedSet.has(key)) {
+    vaultsOpenedSet.add(key);
+    burst(player.cx, player.cy, '#ffb347', 26);
+    addFloater(player.cx, player.cy, `VAULT +${cfg.vaultBonus}`, '#ffb347', now);
+    sfx.vault();
+    announce(`Vault opened. Bonus ${cfg.vaultBonus} banked.`);
+    updateHud();
+  }
+  resolveTrap(now);
+  if (state !== 'play') return;
   if (shardsLeft.has(key)) {
     shardsLeft.delete(key);
     shardsGot++;
@@ -346,8 +463,29 @@ function liveScore() {
     shardsGot,
     comboBonus: comboBonusTotal,
     boostsGot,
+    vaultsOpened: vaultsOpenedSet.size,
     hintsUsed,
+    trapHits,
     optimalMoves,
+  });
+}
+
+function currentLedger() {
+  return ledgerState(cfg, {
+    seconds: elapsed / 1000,
+    moves,
+    hits,
+    shardsGot,
+    shardsTotal: cfg.shards,
+    comboBonus: comboBonusTotal,
+    boostsGot,
+    vaultsOpened: vaultsOpenedSet.size,
+    vaultsTotal: (entities.vaults || []).length,
+    hintsUsed,
+    trapHits,
+    penaltySeconds: penaltySeconds + hits * (HIT_PENALTY_MS / 1000),
+    optimalMoves,
+    optimalRemaining: optimalRemaining(maze, entities, player.cx, player.cy, shardsLeft),
   });
 }
 
@@ -391,9 +529,10 @@ function showTitle() {
   state = 'title';
   showOverlay(`
     <h2>LABYRINTH</h2>
-    <p>Ten neon depths. Collect every <b style="color:#ffd94d">shard</b>, open the portal, and stay ahead of the sentinels — chasers hunt by shortest path, patrollers pace their loops, and the fog closes in as you descend. Your map fills in as you walk; a wrong turn costs time, moves and score.</p>
+    <p>Ten neon depths — cyan shallows to the crimson abyss. Collect every <b style="color:#ffd94d">shard</b>, open the portal, and stay ahead of the sentinels: chasers hunt by shortest path, patrollers pace their loops, and the fog closes in as you descend.</p>
+    <p style="margin-top:6px">🗝 One <b style="color:#ffd94d">brass key</b> per depth opens its sealed <b style="color:#ffb347">vaults</b> (+400 each) · <b style="color:#ff5c5c">spikes</b> +3s & knockback · <b style="color:#5cc878">mire</b> slows you · <b style="color:#ffb347">alarms</b> wake hunters · the <b>turn ledger</b> prices every move against the optimal route, live.</p>
     ${depthsHtml()}
-    <p>Seed <b style="color:#37f5ff">${seedText}</b> · same seed, same labyrinth · click a depth to start there</p>
+    <p>Seed <b style="color:#37f5ff">${seedText}</b> · same seed, same labyrinth · share <b>?seed=${seedText}</b> and race it · click a depth to start there</p>
     <div class="btns">
       <button class="primary" id="startBtn">▶ DESCEND</button>
       <button id="dailyBtn">Daily seed</button>
@@ -422,6 +561,7 @@ function showHow() {
     <h2>HOW TO PLAY</h2>
     <p><b>Move</b> WASD / arrows / swipe, or <b>click a cell</b> to walk there. <b>Dash</b> Shift (drains stamina; green boost pads refill it). <b>H</b> hint reveals the shortest route — 3 charges, each costs score. <b>B</b> breadcrumbs, <b>P</b> pause, <b>R</b> restart, <b>M</b> mute.</p>
     <p style="margin-top:8px">Grab all shards to unlock the portal at the maze's farthest point. Chain shards quickly for combo bonuses. A sentinel touch sends you back to the entrance with a +5s penalty. Score rewards speed, few moves against the optimal route, and clean runs — chase the <b style="color:#ffd94d">S</b> grade.</p>
+    <p style="margin-top:8px"><b style="color:#ffd94d">Vaults & key:</b> from depth 2, sealed brass vaults hide bonus shards (+400). One brass key per depth opens every gate — detour or skip, the ledger shows the price. <b style="color:#ff5c5c">Spikes</b> cost +3s and knock you back to your last safe cell; <b style="color:#5cc878">mire</b> makes steps from it crawl; <b style="color:#ffb347">alarms</b> speed the nearest hunter for 5s. The <b>turn ledger</b> (right panel) tracks moves vs optimal, time vs par, penalties and your projected grade. Each depth band wears its own colour: cyan, violet, amber, crimson.</p>
     <div class="btns"><button class="primary" id="backBtn">Back</button></div>`);
   $('backBtn').onclick = showTitle;
 }
@@ -432,9 +572,9 @@ function showWin() {
   showOverlay(`
     <div class="grade">${r.grade}</div>
     <h2>${done ? 'CAMPAIGN COMPLETE' : `LEVEL ${level} CLEAR`}</h2>
-    <p>Score <b style="color:#37f5ff">${r.total.toLocaleString()}</b> · time ${(elapsed / 1000).toFixed(1)}s (par ${cfg.parSeconds}s) · moves ${moves} vs optimal ${optimalMoves} · route efficiency ${r.efficiencyPercent}% · hits ${hits}<br>
-    time bonus +${r.timeBonus} · shards +${r.shardBonus}${r.comboBonus ? ` · combo +${r.comboBonus}` : ''}${r.boostBonus ? ` · boosts +${r.boostBonus}` : ''}${r.cleanBonus ? ` · clean run +${r.cleanBonus}` : ''} · efficiency +${r.efficiencyBonus}<br>
-    move penalty −${r.movePenalty}${r.hintPenalty ? ` · hints −${r.hintPenalty}` : ''}${r.hitPenalty ? ` · hits −${r.hitPenalty}` : ''}<br>
+    <p>Score <b style="color:#37f5ff">${r.total.toLocaleString()}</b> · time ${(elapsed / 1000).toFixed(1)}s vs par ${cfg.parSeconds}s · moves ${moves} vs optimal ${optimalMoves} · route efficiency ${r.efficiencyPercent}%<br>
+    time bonus +${r.timeBonus} · shards +${r.shardBonus}${r.comboBonus ? ` · combo +${r.comboBonus}` : ''}${r.boostBonus ? ` · boosts +${r.boostBonus}` : ''}${r.vaultBonus ? ` · <span style="color:#ffb347">vault bonus +${r.vaultBonus} (${vaultsOpenedSet.size} opened)</span>` : ''}${r.cleanBonus ? ` · clean run +${r.cleanBonus}` : ''} · efficiency +${r.efficiencyBonus}<br>
+    penalties: moves −${r.movePenalty}${r.hintPenalty ? ` · hints −${r.hintPenalty}` : ''}${r.hitPenalty ? ` · hits −${r.hitPenalty}` : ''}${r.trapPenalty ? ` · traps −${r.trapPenalty}` : ''} · time penalties +${penaltySeconds + hits * 5}s · hits ${hits} · traps sprung ${trapHits}<br>
     Campaign total <b style="color:#ffd94d">${campaignScore.toLocaleString()}</b></p>
     <div class="btns">
       ${done ? '<button class="primary" id="againBtn">↻ NEW RUN</button>' : '<button class="primary" id="nextBtn">▼ DESCEND DEEPER</button>'}
@@ -463,6 +603,9 @@ function updateHud() {
   $('hShards').textContent = `${shardsGot}/${cfg.shards}`;
   $('hMoves').textContent = moves;
   $('hHints').textContent = hintCharges;
+  $('hKey').textContent = hasKey ? '🗝 KEY' : (entities.vaults || []).length ? '🔒 no key' : '—';
+  $('hVaults').textContent = `${vaultsOpenedSet.size}/${(entities.vaults || []).length}`;
+  $('hGrade').textContent = state === 'title' ? '—' : currentLedger().projectedGrade;
   // On the title screen no run exists yet, so the score reads zero; in a run
   // it is the live projection, bleeding away as time and moves accumulate.
   $('hScore').textContent = state === 'title' ? '0' : liveScore().total.toLocaleString();
@@ -529,7 +672,11 @@ function tick(now) {
     $('stamina').style.width = `${stamina * 100}%`;
 
     if (player.moving) {
-      const duration = player.dashing ? PLAYER_STEP_MS / 2 : PLAYER_STEP_MS;
+      // Mire drags at the step taken from it: the tile you stand on sets the
+      // pace of leaving it, dash or not.
+      const standing = trapAt(player.cx, player.cy);
+      const mireFactor = standing && standing.kind === 'mire' ? trapRule('mire').moveMultiplier : 1;
+      const duration = (player.dashing ? PLAYER_STEP_MS / 2 : PLAYER_STEP_MS) * mireFactor;
       const t = Math.min(1, (now - player.moveStart) / duration);
       const eased = easeStep(t);
       player.x = player.cx + (player.tx - player.cx) * eased;
@@ -537,8 +684,8 @@ function tick(now) {
       if (t >= 1) finishStep(now);
     }
 
-    for (const hunter of chasers) updateHunter(hunter, cfg.chaserStepMs, now, chaserStep);
-    for (const hunter of patrollers) updateHunter(hunter, cfg.patrollerStepMs, now, patrollerStep);
+    for (const hunter of chasers) updateHunter(hunter, hunter.alertUntil && now < hunter.alertUntil ? cfg.chaserStepMs * 0.55 : cfg.chaserStepMs, now, chaserStep);
+    for (const hunter of patrollers) updateHunter(hunter, hunter.alertUntil && now < hunter.alertUntil ? cfg.patrollerStepMs * 0.55 : cfg.patrollerStepMs, now, patrollerStep);
     for (const hunter of [...chasers, ...patrollers]) {
       const dx = hunter.x - player.x;
       const dy = hunter.y - player.y;
@@ -550,6 +697,8 @@ function tick(now) {
 
     if (now - lastDangerAt > 150) {
       lastDangerAt = now;
+      cachedLedger = currentLedger();
+      $('hGrade').textContent = cachedLedger.projectedGrade;
       dangerDistance = nearestHunterDistance(maze, player.cx, player.cy, [...chasers, ...patrollers]);
       if (dangerDistance <= 3 && now - lastDangerSoundAt > 750) {
         lastDangerSoundAt = now;
@@ -575,6 +724,8 @@ function tick(now) {
     state, cfg, maze, entities, player, chasers, patrollers,
     shardsLeft, boostsLeft, visited, breadcrumbs, particles, floaters, trail,
     hintTrail, hintTarget, hintUntil, invulnUntil, dangerDistance, shake,
+    traps, vaultsOpenedSet, hasKey, keyTaken,
+    ledger: state === 'title' ? null : cachedLedger || currentLedger(),
   }, now);
   requestAnimationFrame(tick);
 }
@@ -608,6 +759,69 @@ function placeHunterNear(hunter, stepsAway) {
   hunter.moving = false;
 }
 
+// Staging helpers: place a hunter on the BFS ring exactly `stepsAway` maze
+// steps from the player (deterministic scan), and mark explored memory
+// around walked ground so the minimap reads as a real run's map.
+function placeHunterAtRing(hunter, stepsAway, taken) {
+  if (!hunter) return;
+  const dist = bfsDistances(maze, player.cx, player.cy);
+  for (let y = 0; y < maze.rows; y++) {
+    for (let x = 0; x < maze.cols; x++) {
+      if (dist[y * maze.cols + x] !== stepsAway) continue;
+      const key = `${x},${y}`;
+      if (taken.has(key)) continue;
+      taken.add(key);
+      hunter.cx = x;
+      hunter.cy = y;
+      hunter.x = x;
+      hunter.y = y;
+      hunter.tx = x;
+      hunter.ty = y;
+      hunter.moving = false;
+      visited.add(key);
+      return;
+    }
+  }
+}
+
+function expandExplored(cells) {
+  for (const [x, y] of cells) {
+    visited.add(`${x},${y}`);
+    for (const [nx, ny] of openNeighbors(maze, x, y)) visited.add(`${nx},${ny}`);
+  }
+}
+
+function stageTrapNear(kind, stepsAway, taken) {
+  const trap = traps.find((t) => t.kind === kind);
+  if (!trap) return;
+  const dist = bfsDistances(maze, player.cx, player.cy);
+  for (let y = 0; y < maze.rows; y++) {
+    for (let x = 0; x < maze.cols; x++) {
+      if (dist[y * maze.cols + x] !== stepsAway) continue;
+      const key = `${x},${y}`;
+      if (taken.has(key) || shardsLeft.has(key)) continue;
+      taken.add(key);
+      trapByCell.delete(`${trap.x},${trap.y}`);
+      trap.x = x;
+      trap.y = y;
+      trapByCell.set(key, trap);
+      visited.add(key);
+      return;
+    }
+  }
+}
+
+function stageKeyAndVault() {
+  hasKey = true;
+  keyTaken = true;
+  const vault = (entities.vaults || [])[0];
+  if (vault) {
+    vaultsOpenedSet.add(`${vault.x},${vault.y}`);
+    const path = bfsPath(maze, player.cx, player.cy, vault.gateX, vault.gateY) || [];
+    expandExplored([...path, [vault.x, vault.y]]);
+  }
+}
+
 // Walk the greedy shard route for staging: collect shards the route passes,
 // so the staged frame shows real progress — shards banked, map filled, and a
 // hint trail with somewhere left to go.
@@ -627,6 +841,7 @@ function stageRouteWalk(fraction) {
   const cut = Math.max(8, Math.floor(walked.length * fraction));
   const slice = walked.slice(0, cut);
   stageWalk(slice);
+  expandExplored(slice);
   for (const [cx, cy] of slice) {
     const key = `${cx},${cy}`;
     if (shardsLeft.has(key)) {
@@ -637,6 +852,10 @@ function stageRouteWalk(fraction) {
       boostsLeft.delete(key);
       boostsGot++;
     }
+    if (entities.key && cx === entities.key[0] && cy === entities.key[1]) {
+      keyTaken = true;
+      hasKey = true;
+    }
   }
   return slice.length;
 }
@@ -645,18 +864,47 @@ function stageCoverScene() {
   state = 'play';
   hideOverlay();
   sceneFrozen = true;
-  const walked = stageRouteWalk(0.42);
-  moves = walked + 6;
-  elapsed = 21900;
+  const walked = stageRouteWalk(0.55);
+  expandExplored(trail);
+  // Keep one shard in play near the action so the goal is on screen.
+  if (shardsLeft.size === 0) {
+    const dist = bfsDistances(maze, player.cx, player.cy);
+    let best = null;
+    let bestDist = Infinity;
+    for (const [sx, sy] of entities.shards) {
+      const d = dist[sy * maze.cols + sx];
+      if (d >= 3 && d < bestDist) {
+        bestDist = d;
+        best = [sx, sy];
+      }
+    }
+    if (best) {
+      shardsLeft.add(`${best[0]},${best[1]}`);
+      shardsGot = Math.max(0, shardsGot - 1);
+    }
+  }
+  moves = walked + 9;
+  elapsed = 31400;
   startMs = performance.now() - elapsed;
-  stamina = 0.72;
-  combo = 1;
-  placeHunterNear(chasers[0], 7);
-  placeHunterNear(patrollers[0], 11);
-  dangerDistance = 7;
+  stamina = 0.68;
+  combo = 2;
+  comboBonusTotal = 100;
+  trapHits = 1;
+  penaltySeconds = 3;
+  stageKeyAndVault();
+  const taken = new Set([`${player.cx},${player.cy}`]);
+  placeHunterAtRing(chasers[0], 3, taken);
+  placeHunterAtRing(chasers[1] || patrollers[0], 5, taken);
+  if (patrollers[0] && chasers[1]) placeHunterAtRing(patrollers[0], 6, taken);
+  stageTrapNear('spike', 2, taken);
+  stageTrapNear('alarm', 4, taken);
+  dangerDistance = 3;
   useHint();
   hintUntil = performance.now() + 60000;
   sceneFrozen = true;
+  burst(player.cx, player.cy, '#ffd94d', 14);
+  addFloater(player.cx - 2, player.cy, '+350 COMBO x2', '#ffd94d', performance.now());
+  cachedLedger = currentLedger();
   updateHud();
 }
 
@@ -664,12 +912,24 @@ function stageFogScene() {
   state = 'play';
   hideOverlay();
   sceneFrozen = true;
-  const walked = stageRouteWalk(0.5);
-  moves = walked + 11;
-  elapsed = 53800;
+  const walked = stageRouteWalk(0.48);
+  expandExplored(trail);
+  moves = walked + 14;
+  elapsed = 58400;
   startMs = performance.now() - elapsed;
-  placeHunterNear(chasers[0], 4);
-  dangerDistance = 4;
+  trapHits = 2;
+  penaltySeconds = 3;
+  stageKeyAndVault();
+  const taken = new Set([`${player.cx},${player.cy}`]);
+  stageTrapNear('spike', 2, taken);
+  stageTrapNear('mire', 3, taken);
+  stageTrapNear('alarm', 3, taken);
+  placeHunterAtRing(chasers[0], 4, taken);
+  placeHunterAtRing(chasers[1] || patrollers[0], 6, taken);
+  dangerDistance = 2;
+  burst(player.cx, player.cy, '#ffb347', 10);
+  addFloater(player.cx, player.cy, 'ALARM!', '#ffb347', performance.now());
+  cachedLedger = currentLedger();
   updateHud();
 }
 
@@ -677,6 +937,12 @@ function stageWinScene() {
   state = 'play';
   hideOverlay();
   stageRouteWalk(1);
+  expandExplored(trail);
+  hasKey = true;
+  keyTaken = true;
+  for (const vault of entities.vaults || []) vaultsOpenedSet.add(`${vault.x},${vault.y}`);
+  trapHits = 1;
+  penaltySeconds = 3;
   elapsed = 42100;
   moves = optimalMoves + 18;
   hits = 0;
@@ -685,6 +951,7 @@ function stageWinScene() {
   hintsUsed = 1;
   hintCharges = cfg.hintCharges - 1;
   startMs = performance.now() - elapsed;
+  cachedLedger = currentLedger();
   winLevel();
 }
 

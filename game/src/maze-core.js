@@ -268,7 +268,44 @@ export function placeEntities(maze, rng, counts) {
     boosts.push(spot);
   }
 
-  return { start: [0, 0], exit, shards, chasers, patrollers, boosts, solutionLength: farthest };
+  // Vaults: sealed side chambers in dead ends. A dead end is the honest place
+  // for one — sealing it can never block the route to the exit, so the key is
+  // a choice about bonus score, never a lock on finishing. One brass key per
+  // level opens every vault gate; each vault holds a bonus shard worth
+  // cfg.vaultBonus. The key sits in the maze's middle band, reachable early
+  // enough that a vault detour is a real decision, not an afterthought.
+  const vaults = [];
+  const vaultTarget = counts.vaults || 0;
+  for (const [x, y] of shuffledDeadEnds) {
+    if (vaults.length >= vaultTarget) break;
+    if (claim(x, y)) {
+      const gate = openNeighbors(maze, x, y)[0] || [x, y];
+      vaults.push({ x, y, gateX: gate[0], gateY: gate[1] });
+    }
+  }
+  while (vaults.length < vaultTarget) {
+    const spot = pickFromBand(Math.floor(byDistance.length * 0.6), byDistance.length);
+    if (!spot) break;
+    vaults.push({ x: spot[0], y: spot[1], gateX: spot[0], gateY: spot[1] });
+  }
+  let key = null;
+  if (vaults.length > 0) {
+    key = pickFromBand(Math.floor(byDistance.length * 0.25), Math.floor(byDistance.length * 0.55));
+  }
+
+  // Traps seed onto ordinary corridor cells (never the start, exit, or an
+  // entity cell): visible hazards the route must respect, priced by kind.
+  const traps = [];
+  const trapCounts = counts.traps || {};
+  for (const kind of TRAP_KINDS) {
+    const want = trapCounts[kind] || 0;
+    for (let i = 0; i < want; i++) {
+      const spot = pickFromBand(Math.floor(byDistance.length * 0.2), byDistance.length);
+      if (spot) traps.push({ x: spot[0], y: spot[1], kind });
+    }
+  }
+
+  return { start: [0, 0], exit, shards, chasers, patrollers, boosts, vaults, key, traps, solutionLength: farthest };
 }
 
 // The shortest possible winning route length: start -> every shard (nearest
@@ -295,10 +332,48 @@ export function optimalRouteLength(maze, entities) {
   return total + (toExit ? toExit.length : 0);
 }
 
+// --- depth themes --------------------------------------------------------------
+// Each depth band wears its own neon: cyan shallows, violet mid-depths, amber
+// vault levels, crimson at the bottom. The theme drives wall glow, floor tint
+// and UI accents, so descending reads as entering a new place, not a bigger
+// copy of the last one.
+
+export const THEMES = [
+  { name: 'CYAN SHALLOWS', wall: '#37f5ff', wallDim: '55,245,255', accent: '#37f5ff', floor: '#0b1030', floorDeep: '#05060f', panel: '#2b3d7d' },
+  { name: 'VIOLET DEPTHS', wall: '#a78bff', wallDim: '167,139,255', accent: '#c4b5fd', floor: '#140b30', floorDeep: '#070412', panel: '#4c3a8f' },
+  { name: 'AMBER VAULTS', wall: '#ffb347', wallDim: '255,179,71', accent: '#ffd94d', floor: '#241206', floorDeep: '#0d0602', panel: '#8f5a2b' },
+  { name: 'CRIMSON ABYSS', wall: '#ff5c7a', wallDim: '255,92,122', accent: '#ff8fa3', floor: '#26060f', floorDeep: '#0e0206', panel: '#8f2b44' },
+];
+
+export function themeForLevel(level) {
+  const L = Math.max(1, Math.min(10, level));
+  if (L <= 3) return THEMES[0];
+  if (L <= 6) return THEMES[1];
+  if (L <= 8) return THEMES[2];
+  return THEMES[3];
+}
+
+// --- traps ---------------------------------------------------------------------
+// Three trap kinds, each with one clear rule the player can learn and route
+// around: spikes cost time and ground, mire costs speed, alarms cost safety.
+
+export const TRAP_KINDS = ['spike', 'mire', 'alarm'];
+
+export const TRAP_RULES = {
+  spike: { label: 'SPIKES', timePenaltyMs: 3000, knockback: true, moveMultiplier: 1, alertMs: 0 },
+  mire: { label: 'MIRE', timePenaltyMs: 0, knockback: false, moveMultiplier: 2.3, alertMs: 0 },
+  alarm: { label: 'ALARM', timePenaltyMs: 0, knockback: false, moveMultiplier: 1, alertMs: 5000 },
+};
+
+export function trapRule(kind) {
+  return TRAP_RULES[kind] || null;
+}
+
 // --- campaign curve and scoring ----------------------------------------------
 // Ten depths. Mazes grow, fog tightens, hunters multiply and quicken, and the
 // tools stay the same — difficulty comes from the maze and its hunters, not
-// from taking the player's abilities away.
+// from taking the player's abilities away. From depth 2, sealed vault chambers
+// and traps join the maze: risk the player chooses, priced in the ledger.
 
 export function levelConfig(level) {
   const L = Math.max(1, Math.min(10, level));
@@ -312,6 +387,14 @@ export function levelConfig(level) {
     chasers: L < 2 ? 0 : Math.min(3, 1 + Math.floor((L - 2) / 3)),
     patrollers: L < 4 ? 0 : L < 8 ? 1 : 2,
     boosts: 1 + Math.floor(L / 3),
+    vaults: L < 2 ? 0 : L < 6 ? 2 : 3,
+    traps: {
+      spike: L < 2 ? 0 : 2 + Math.floor(L / 3),
+      mire: L < 3 ? 0 : 2 + Math.floor(L / 4),
+      alarm: L < 4 ? 0 : 1 + Math.floor(L / 4),
+    },
+    vaultBonus: 400,
+    theme: themeForLevel(L),
     chaserStepMs,
     patrollerStepMs: Math.round(chaserStepMs * 0.82),
     fogRadius: L < 3 ? 0 : Math.max(3.4, 6.8 - L * 0.34),
@@ -330,15 +413,17 @@ export function scoreRun(cfg, run) {
   const shardBonus = run.shardsGot * 250;
   const comboBonus = run.comboBonus || 0;
   const boostBonus = (run.boostsGot || 0) * 50;
+  const vaultBonus = (run.vaultsOpened || 0) * (cfg.vaultBonus || 400);
   const cleanBonus = run.hits === 0 ? 500 : 0;
   const efficiency = run.optimalMoves > 0 ? Math.min(1, run.optimalMoves / Math.max(1, run.moves)) : 0;
   const efficiencyBonus = Math.round(efficiency * 400);
   const movePenalty = run.moves * 2;
   const hintPenalty = (run.hintsUsed || 0) * cfg.hintCost;
   const hitPenalty = run.hits * 150;
+  const trapPenalty = (run.trapHits || 0) * 40;
   const total = Math.max(
     0,
-    1000 + timeBonus + shardBonus + comboBonus + boostBonus + cleanBonus + efficiencyBonus - movePenalty - hintPenalty - hitPenalty,
+    1000 + timeBonus + shardBonus + comboBonus + boostBonus + vaultBonus + cleanBonus + efficiencyBonus - movePenalty - hintPenalty - hitPenalty - trapPenalty,
   );
   const grade = total >= 3000 ? 'S' : total >= 2400 ? 'A' : total >= 1800 ? 'B' : total >= 1200 ? 'C' : 'D';
   return {
@@ -348,11 +433,83 @@ export function scoreRun(cfg, run) {
     shardBonus,
     comboBonus,
     boostBonus,
+    vaultBonus,
     cleanBonus,
     efficiencyBonus,
     efficiencyPercent: Math.round(efficiency * 100),
     movePenalty,
     hintPenalty,
     hitPenalty,
+    trapPenalty,
+  };
+}
+
+// --- the turn ledger -------------------------------------------------------------
+// The ledger prices the run so far against the run it could still become:
+// moves spent vs the optimal moves the remaining route still needs, time
+// against par, penalties banked, and the grade the run is heading for if the
+// rest is played cleanly at optimal pace. It is the score's honest forecast,
+// updated every step — a player can watch an S slip to an A the moment a
+// detour stops paying for itself.
+
+export function optimalRemaining(maze, entities, playerX, playerY, shardKeys) {
+  let total = 0;
+  let [x, y] = [playerX, playerY];
+  const remaining = [...shardKeys].map((key) => key.split(',').map(Number));
+  while (remaining.length > 0) {
+    const dist = bfsDistances(maze, x, y);
+    let bestIndex = 0;
+    let bestDist = Infinity;
+    remaining.forEach(([sx, sy], i) => {
+      const d = dist[sy * maze.cols + sx];
+      if (d >= 0 && d < bestDist) {
+        bestDist = d;
+        bestIndex = i;
+      }
+    });
+    if (bestDist === Infinity) return Infinity;
+    total += bestDist;
+    [x, y] = remaining.splice(bestIndex, 1)[0];
+  }
+  const toExit = bfsPath(maze, x, y, entities.exit[0], entities.exit[1]);
+  return toExit ? total + toExit.length : Infinity;
+}
+
+export function ledgerState(cfg, run) {
+  const remaining = Math.max(0, run.optimalRemaining || 0);
+  const optimalSoFar = Math.max(0, (run.optimalMoves || 0) - remaining);
+  const projectedMoves = run.moves + remaining;
+  // Optimal pace: a step every ~0.32s of play (step tween plus reading time).
+  const projectedSeconds = run.seconds + remaining * 0.32;
+  const projected = scoreRun(cfg, {
+    seconds: projectedSeconds,
+    moves: projectedMoves,
+    hits: run.hits,
+    shardsGot: run.shardsTotal,
+    comboBonus: run.comboBonus || 0,
+    boostsGot: run.boostsGot || 0,
+    vaultsOpened: run.vaultsOpened || 0,
+    hintsUsed: run.hintsUsed || 0,
+    trapHits: run.trapHits || 0,
+    optimalMoves: run.optimalMoves,
+  });
+  return {
+    moves: run.moves,
+    optimalSoFar,
+    optimalRemaining: remaining,
+    optimalMoves: run.optimalMoves || 0,
+    seconds: run.seconds,
+    parSeconds: cfg.parSeconds,
+    shardsGot: run.shardsGot,
+    shardsTotal: run.shardsTotal,
+    vaultsOpened: run.vaultsOpened || 0,
+    vaultsTotal: run.vaultsTotal || 0,
+    penaltySeconds: run.penaltySeconds || 0,
+    trapHits: run.trapHits || 0,
+    hits: run.hits,
+    projectedTotal: projected.total,
+    projectedGrade: projected.grade,
+    projectedMoves,
+    projectedSeconds: Math.round(projectedSeconds * 10) / 10,
   };
 }

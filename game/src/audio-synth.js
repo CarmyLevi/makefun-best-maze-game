@@ -75,4 +75,26 @@ export const sfx = {
   click() {
     tone(660, 0.05, 'triangle', 0.04);
   },
+  key() {
+    tone(1175, 0.1, 'triangle', 0.08);
+    tone(1568, 0.16, 'sine', 0.07, 0, 0.07);
+  },
+  vault() {
+    tone(392, 0.2, 'triangle', 0.09);
+    tone(587, 0.24, 'triangle', 0.08, 0, 0.09);
+    tone(880, 0.3, 'sine', 0.07, 0, 0.18);
+  },
+  spike() {
+    tone(220, 0.16, 'sawtooth', 0.1, -140);
+    tone(110, 0.2, 'square', 0.06, -50, 0.03);
+  },
+  alarm() {
+    tone(988, 0.09, 'square', 0.06);
+    tone(988, 0.09, 'square', 0.06, 0, 0.13);
+    tone(1319, 0.12, 'square', 0.05, 0, 0.26);
+  },
+  mire() {
+    tone(180, 0.22, 'sine', 0.07, -90);
+    tone(120, 0.26, 'triangle', 0.05, -40, 0.05);
+  },
 };
