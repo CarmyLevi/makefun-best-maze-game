@@ -30,7 +30,7 @@
   #toolbar { display: flex; gap: 8px; padding: 4px 10px 2px; flex-wrap: wrap; justify-content: center; }
   #toolbar button { padding: 5px 12px; font-size: 12.5px; }
   #stage { position: relative; margin-top: 6px; }
-  canvas { display: block; border-radius: 10px; box-shadow: 0 0 0 1px #1d2a52, 0 0 42px rgba(55,245,255,.12); background:#070a1c; cursor: pointer; }
+  canvas { display: block; max-width: 97vw; height: auto; border-radius: 10px; box-shadow: 0 0 0 1px #1d2a52, 0 0 42px rgba(55,245,255,.12); background:#070a1c; cursor: pointer; }
   #overlay {
     position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
     background: rgba(4,6,18,.8); border-radius: 10px; text-align: center; padding: 18px;
@@ -70,6 +70,9 @@
   <span>SHARDS <b class="gold" id="hShards">0/0</b></span>
   <span>MOVES <b id="hMoves">0</b></span>
   <span>SCORE <b id="hScore">0</b></span>
+  <span>GRADE <b class="gold" id="hGrade">—</b></span>
+  <span id="hKey">—</span>
+  <span>VAULTS <b class="gold" id="hVaults">0/0</b></span>
   <span>HINTS <b id="hHints">3</b></span>
   <span id="staminaWrap"><div id="stamina"></div></span>
 </div>
@@ -81,13 +84,13 @@
   <button id="fullBtn" title="Fullscreen">⛶ Fullscreen</button>
 </div>
 <div id="stage">
-  <canvas id="game" width="780" height="600" aria-label="Labyrinth Neon Depths: move with WASD or arrows, or click a cell to walk there. Collect every shard to open the portal."></canvas>
+  <canvas id="game" width="1060" height="640" aria-label="Labyrinth Neon Depths: move with WASD or arrows, or click a cell to walk there. Collect every shard to open the portal. Find the brass key to open vaults, avoid spikes, mire and alarms, and watch the turn ledger price your run."></canvas>
   <div id="overlay"></div>
 </div>
 <p id="status" role="status" aria-live="polite"></p>
 <div id="controls">
   <b>WASD / Arrows</b> move · <b>Click a cell</b> to walk there · <b>Shift</b> dash · <b>H</b> hint · <b>B</b> breadcrumbs · <b>P</b> pause · <b>R</b> restart · <b>M</b> mute<br>
-  Collect every shard to open the portal. Chasers hunt by shortest path; patrollers loop fixed routes — time them. Boost pads refill your dash. A wrong turn costs time, moves and score.
+  Collect every shard to open the portal. One <b>brass key</b> per depth opens its sealed <b>vaults</b> (+400 each). <b>Spikes</b> +3s & knockback · <b>mire</b> slows your steps · <b>alarms</b> speed the nearest hunter. The <b>turn ledger</b> prices moves vs optimal and projects your grade live. Chasers hunt by shortest path; patrollers loop fixed routes — time them.
 </div>
 <div id="dpad">
   <span class="empty"></span><button data-dir="0,-1">▲</button><span class="empty"></span>
