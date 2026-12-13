@@ -5,11 +5,20 @@
 [![make.fun reward](https://make.fun/badge/best-maze-game-20261212-1200/CarmyLevi/makefun-best-maze-game/reward.svg)](https://make.fun/bounty/best-maze-game-20261212-1200)
 
 **LABYRINTH // Neon Depths** — a complete maze game for the browser, built
-for make.fun's best-maze-game bounty. Descend ten seeded neon depths:
-collect every shard to open the portal at the maze's farthest point, while
-chasers hunt you by shortest path and patrollers pace their loops. Fog
-closes in as you descend, your map fills in as you walk, and every run is
-timed and counted against the optimal route.
+for make.fun's best-maze-game bounty. Descend ten seeded neon depths —
+cyan shallows, violet depths, amber vaults, crimson abyss: collect every
+shard to open the portal at the maze's farthest point, while chasers hunt
+you by shortest path and patrollers pace their loops. Fog closes in as you
+descend, your map fills in as you walk, and every run is timed and counted
+against the optimal route.
+
+From depth 2, sealed **vaults** hide bonus shards (+400 each) behind brass
+gates — one **brass key** per depth opens them all, and the detour is
+priced live by the **turn ledger**: moves vs optimal-so-far, time vs par,
+penalties banked, and the grade (S/A/B/C/D) your run is heading for.
+Three **traps** guard the corridors: spikes (+3s and a knockback to your
+last safe cell), mire (steps from it crawl), and alarms (the nearest
+hunter speeds up for 5s).
 
 ## Play
 
@@ -27,17 +36,22 @@ modules run offline in any desktop browser.
 - **B** breadcrumbs · **P** pause · **R** restart · **M** mute
 
 Chain shards quickly for combo bonuses. A sentinel touch sends you back to
-the entrance with a +5s penalty. Score rewards speed, few moves against
-the optimal route, and clean runs — chase the **S** grade. Same seed, same
-labyrinth: share a seed (`?seed=...`) and race the same maze.
+the entrance with a +5s penalty. Grab the brass key to open vaults;
+spikes, mire and alarms are priced into the ledger the moment they bite.
+Score rewards speed, few moves against the optimal route, vault bonuses
+and clean runs — chase the **S** grade. Same seed, same labyrinth: share
+a seed (`?seed=...`) and race the same maze, vaults and traps included.
 
 ## How it is built
 
 - `game/src/maze-core.js` — pure rules: seeded generation (backtracker +
-  braiding for escape loops), BFS pathfinding, entity placement, the
-  ten-level campaign curve and scoring. Node-testable, no DOM.
-- `game/src/render-maze.js` — all canvas painting: fog of war with an
-  explored-memory map, minimap, hint trail, danger vignette, particles.
+  braiding for escape loops), BFS pathfinding, entity placement (shards,
+  hunters, vaults + brass key, three trap kinds), depth themes, the
+  ten-level campaign curve, scoring and the turn-ledger projection.
+  Node-testable, no DOM.
+- `game/src/render-maze.js` — all canvas painting: lantern fog of war with
+  an explored-memory map, minimap, turn ledger + trap legend panel, vault
+  gates, hint trail, danger vignette, particles.
 - `game/src/input-controls.js` — keyboard, mouse click-to-walk and touch.
 - `game/src/audio-synth.js` — WebAudio-synthesized effects, no audio files.
 - `game/src/main.js` — the game shell: state, hunters, timing and flow.
