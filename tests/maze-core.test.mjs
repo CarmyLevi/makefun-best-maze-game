@@ -6,6 +6,7 @@ import {
   placeEntities, optimalRouteLength, levelConfig, scoreRun, hintRoute,
   nearestHunterDistance, isDeadEnd, themeForLevel, trapRule, TRAP_KINDS,
   optimalRemaining, ledgerState,
+  optimalRoutePath, ghostCellAt, wraithNextCell, exploredPercent, runMedals,
 } from '../game/src/maze-core.js';
 
 let passed = 0;
@@ -294,6 +295,105 @@ check('ledger: optimal remaining shrinks along the route, grade projects honestl
   assert.strictEqual(withVault.vaultBonus, 800);
   assert.strictEqual(withVault.total - withoutVault.total, 800);
   assert.strictEqual(withVault.trapPenalty, 40);
+});
+
+check('wraiths: placed from depth 5, drift through walls toward the player', () => {
+  assert.strictEqual(levelConfig(4).wraiths, 0);
+  assert.strictEqual(levelConfig(5).wraiths, 1);
+  assert.strictEqual(levelConfig(8).wraiths, 2);
+  assert.strictEqual(levelConfig(10).wraiths, 2);
+  assert.ok(levelConfig(5).wraithStepMs > levelConfig(5).chaserStepMs * 2, 'wraiths are slow by design');
+  const cfg = levelConfig(8);
+  const rng = rngFromSeed(hashSeed('20261212-L8'));
+  const maze = generateMaze(cfg.cols, cfg.rows, rng, cfg.braid);
+  const ent = placeEntities(maze, rng, cfg);
+  assert.strictEqual(ent.wraiths.length, 2);
+  const taken = new Set(['0,0', ent.exit.join(','), ...ent.shards.map((s) => s.join(',')), ...ent.chasers.map((s) => s.join(','))]);
+  for (const w of ent.wraiths) assert.ok(!taken.has(w.join(',')), 'wraith overlaps another entity');
+  // The drift ignores walls: from a corner to the far corner it takes
+  // exactly Manhattan steps, each one closing the distance by one.
+  let [wx, wy] = [0, 0];
+  const [px, py] = [maze.cols - 1, maze.rows - 1];
+  let steps = 0;
+  while (wx !== px || wy !== py) {
+    const before = Math.abs(px - wx) + Math.abs(py - wy);
+    [wx, wy] = wraithNextCell(maze, wx, wy, px, py);
+    assert.ok(wx >= 0 && wy >= 0 && wx < maze.cols && wy < maze.rows, 'wraith left the maze');
+    assert.strictEqual(Math.abs(px - wx) + Math.abs(py - wy), before - 1, 'every wraith step closes one cell');
+    steps++;
+    assert.ok(steps <= px + py, 'wraith must not wander');
+  }
+  assert.strictEqual(steps, px + py);
+  // Deterministic: same position, same next cell; on the player, it stays.
+  assert.deepStrictEqual(wraithNextCell(maze, 3, 3, 9, 9), wraithNextCell(maze, 3, 3, 9, 9));
+  assert.deepStrictEqual(wraithNextCell(maze, 5, 5, 5, 5), [5, 5]);
+});
+
+check('endless depths: past 10 the maze keeps growing, themes cycle with ∞', () => {
+  const d11 = levelConfig(11);
+  assert.strictEqual(d11.endless, true);
+  assert.strictEqual(levelConfig(10).endless, false);
+  assert.ok(d11.cols > levelConfig(10).cols && d11.rows > levelConfig(10).rows);
+  assert.ok(d11.parSeconds > levelConfig(10).parSeconds);
+  assert.ok(d11.wraiths >= 2 && d11.chasers >= 3);
+  assert.ok(d11.fogRadius > 0 && d11.fogRadius <= levelConfig(10).fogRadius);
+  assert.strictEqual(d11.depthLabel, 'DEPTH 11 ∞');
+  assert.ok(themeForLevel(11).name.endsWith('∞'));
+  assert.strictEqual(themeForLevel(11).wall, themeForLevel(1).wall, 'endless themes cycle the four neons');
+  assert.strictEqual(themeForLevel(14).wall, themeForLevel(9).wall);
+  // Growth caps: depth 60 is no bigger than the caps allow.
+  const d60 = levelConfig(60);
+  assert.ok(d60.cols <= 41 && d60.rows <= 37 && d60.chasers <= 5 && d60.wraiths <= 3 && d60.shards <= 9);
+  assert.ok(d60.chaserStepMs >= 170 && d60.wraithStepMs >= 620 && d60.fogRadius >= 3.0);
+  // Campaign values are untouched by the endless branch.
+  assert.strictEqual(levelConfig(10).chasers, 3);
+  assert.strictEqual(levelConfig(10).parSeconds, 118);
+  assert.strictEqual(levelConfig(5).wraiths, 1);
+});
+
+check('par ghost: optimal route path matches the priced route, ghost walks it at par pace', () => {
+  const cfg = levelConfig(6);
+  const rng = rngFromSeed(hashSeed('20261212-L6'));
+  const maze = generateMaze(cfg.cols, cfg.rows, rng, cfg.braid);
+  const ent = placeEntities(maze, rng, cfg);
+  const path = optimalRoutePath(maze, ent);
+  assert.strictEqual(path.length, optimalRouteLength(maze, ent), 'ghost route is the priced optimal route');
+  assert.deepStrictEqual(path[path.length - 1], ent.exit, 'ghost route ends at the exit');
+  const visitedCells = new Set(path.map(([x, y]) => `${x},${y}`));
+  for (const shard of ent.shards) assert.ok(visitedCells.has(shard.join(',')), 'ghost route collects every shard');
+  let [px, py] = ent.start;
+  for (const [x, y] of path) {
+    assert.strictEqual(Math.abs(x - px) + Math.abs(y - py), 1, 'ghost steps are adjacent');
+    assert.ok(openNeighbors(maze, px, py).some(([nx, ny]) => nx === x && ny === y), 'ghost never crosses a wall');
+    [px, py] = [x, y];
+  }
+  const start = ghostCellAt(path, 0, cfg.parSeconds);
+  assert.strictEqual(start.index, 0);
+  assert.strictEqual(start.done, false);
+  const half = ghostCellAt(path, (cfg.parSeconds * 1000) / 2, cfg.parSeconds);
+  assert.ok(half.index > path.length * 0.4 && half.index < path.length * 0.6, 'half of par, half the route');
+  const end = ghostCellAt(path, cfg.parSeconds * 1000, cfg.parSeconds);
+  assert.strictEqual(end.done, true);
+  assert.deepStrictEqual(end.cell, ent.exit);
+  assert.strictEqual(ghostCellAt([], 1000, cfg.parSeconds), null);
+});
+
+check('medals and explored percent price the run style honestly', () => {
+  const cfg = levelConfig(5);
+  const rng = rngFromSeed(5);
+  const maze = generateMaze(11, 9, rng, 0);
+  assert.strictEqual(exploredPercent(maze, 0), 0);
+  assert.strictEqual(exploredPercent(maze, 99), 100);
+  assert.strictEqual(exploredPercent(maze, 50), 51);
+  const perfect = runMedals(cfg, { hits: 0, trapHits: 0, vaultsOpened: 2, vaultsTotal: 2, seconds: 40, ghostBeaten: true, exploredPercent: 92, comboBonus: 400 });
+  assert.strictEqual(perfect.length, 6);
+  assert.ok(perfect.every((m) => m.earned), 'a perfect run earns every medal');
+  const rough = runMedals(cfg, { hits: 2, trapHits: 3, vaultsOpened: 0, vaultsTotal: 2, seconds: 200, ghostBeaten: false, exploredPercent: 40, comboBonus: 0 });
+  assert.ok(rough.every((m) => !m.earned), 'a rough run earns none');
+  const noVaults = runMedals(cfg, { hits: 0, trapHits: 0, vaultsOpened: 0, vaultsTotal: 0, seconds: 30, ghostBeaten: true, exploredPercent: 90, comboBonus: 300 });
+  assert.strictEqual(noVaults.find((m) => m.id === 'vault').earned, false, 'no vaults on the depth, no vault medal');
+  assert.strictEqual(noVaults.find((m) => m.id === 'combo').earned, true);
+  assert.strictEqual(noVaults.find((m) => m.id === 'ghost').earned, true);
 });
 
 console.log(`\n${passed} checks passed`);
